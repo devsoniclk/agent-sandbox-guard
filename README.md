@@ -88,10 +88,10 @@ flowchart TD
 
 ```bash
 # Install core package (zero mandatory external dependencies)
-pip install agent-sandbox-guard
+pip install "git+https://github.com/devsoniclk/agent-sandbox-guard.git"
 
 # Install with MCP server support
-pip install "agent-sandbox-guard[mcp]"
+pip install "agent-sandbox-guard[mcp] @ git+https://github.com/devsoniclk/agent-sandbox-guard.git"
 
 # Install for local development
 pip install -e ".[dev]"
