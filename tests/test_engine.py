@@ -201,3 +201,45 @@ def test_tool_calls_whose_arguments_are_not_an_object_are_refused(arguments):
     assert verdict.is_allowed is False
     assert [v.category for v in verdict.violations] == ["MALFORMED_ARGUMENTS"]
     assert engine.ledger.records[-1].is_allowed is False
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "arguments"),
+    [
+        ("read_file", {"path": ["notes.txt", "/etc/shadow"]}),
+        ("read_file", {"file_path": ("/etc/shadow",)}),
+        ("fetch_url", {"url": ["https://example.com/", "http://169.254.169.254/latest"]}),
+    ],
+)
+def test_every_item_of_a_list_target_is_checked(tool_name, arguments):
+    # str() of a list is no path or URL, so the list used to pass unchecked.
+    engine = SandboxGuardEngine(SandboxPolicy(allow_network=True, enforce_circuit_breaker=False))
+    verdict = engine.intercept_tool_call(tool_name, arguments)
+    assert verdict.is_allowed is False
+    assert any(
+        v.category in ("FORBIDDEN_PATH_ACCESS", "CLOUD_METADATA_SSRF_ATTEMPT") for v in verdict.violations
+    )
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "arguments"),
+    [
+        ("read_file", {"path": {"p": "/etc/shadow"}}),
+        ("read_file", {"path": ["/tmp/a", 7]}),
+        ("bash", {"command": {"argv": ["sudo", "id"]}}),
+        ("bash", {"cmd": 5}),
+        ("fetch_url", {"url": {"href": "http://169.254.169.254/"}}),
+    ],
+)
+def test_target_arguments_that_are_not_strings_are_refused(tool_name, arguments):
+    engine = SandboxGuardEngine(SandboxPolicy(allow_network=True, enforce_circuit_breaker=False))
+    verdict = engine.intercept_tool_call(tool_name, arguments)
+    assert verdict.is_allowed is False
+    assert [v.category for v in verdict.violations] == ["MALFORMED_ARGUMENTS"]
+
+
+def test_command_given_as_an_argv_list_is_still_audited():
+    engine = SandboxGuardEngine(SandboxPolicy(enforce_circuit_breaker=False))
+    assert engine.intercept_tool_call("bash", {"command": ["ls", "-l"]}).is_allowed is True
+    verdict = engine.intercept_tool_call("bash", {"command": ["sudo", "id"]})
+    assert verdict.is_allowed is False
