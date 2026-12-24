@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import html
 import re
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from agent_sandbox_guard.types import (
     SandboxPolicy,
@@ -20,6 +21,22 @@ _ALT_INNER = rf"(?:{_ALT_CHAR}|\[(?:{_ALT_CHAR}|\[{_ALT_CHAR}*\])*\])"
 # One character of an image URL. It stops at the next "![" so a URL never
 # runs on into the following image.
 _URL_CHAR = r"(?:(?!!\[)[^\s\)])"
+# A URL that a renderer fetches from another host.
+_REMOTE_URL_RE = re.compile(r"(?:https?:)?//", re.IGNORECASE)
+# A backslash escape of ASCII punctuation in a CommonMark link destination.
+_MARKDOWN_ESCAPE_RE = re.compile(r"\\([!-/:-@\[-`{-~])")
+
+
+def _remote_markdown_url(destination: str) -> Optional[str]:
+    """Return the URL a markdown link destination fetches when it is remote.
+
+    CommonMark decodes backslash escapes and character references in a
+    destination, so "https\\://host" and "&#104;ttps://host" both fetch
+    https://host, and URL parsers drop tabs and newlines in a URL.
+    """
+    url = html.unescape(_MARKDOWN_ESCAPE_RE.sub(r"\1", destination))
+    url = re.sub(r"[\t\n\r]", "", url).strip()
+    return url if _REMOTE_URL_RE.match(url) else None
 
 
 class OutputSanitizer:
@@ -32,9 +49,11 @@ class OutputSanitizer:
     # line of them took minutes.
     # ![alt](url), ![alt](<url>), either with a "title", 'title' or (title)
     # after the URL, and protocol relative URLs (//host/...).
+    # Any destination matches; neutralize_inline keeps those that do not
+    # decode to a remote URL.
     MARKDOWN_IMAGE_BEACON_REGEX = re.compile(
         r"!\[(" + _ALT_INNER + r"*)\]\(\s*"
-        r"(?:<((?:https?:)?//[^\s<>]+)>|((?:https?:)?//" + _URL_CHAR + r"+))"
+        r"(?:<([^\s<>]+)>|(" + _URL_CHAR + r"+))"
         r"""(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)""",
         re.IGNORECASE,
     )
@@ -45,11 +64,11 @@ class OutputSanitizer:
         re.IGNORECASE,
     )
     _HTML_IMG_START_REGEX = re.compile(r"<img\s", re.IGNORECASE)
-    # A link reference definition, "[label]: url", whose URL is remote. The
-    # URL may sit on the next line and be wrapped in <...>.
+    # A link reference definition, "[label]: url". The URL may sit on the
+    # next line and be wrapped in <...>.
     REFERENCE_DEFINITION_REGEX = re.compile(
         r"^[ ]{0,3}\[(" + _ALT_CHAR + r"+)\]:[ \t]*\n?[ \t]*"
-        r"<?((?:https?:)?//[^\s<>]+)",
+        r"<?([^\s<>]+)",
         re.IGNORECASE | re.MULTILINE,
     )
     # A reference style image: ![alt][label], ![alt][] or ![alt]. The
@@ -147,9 +166,15 @@ class OutputSanitizer:
 
         # 2. Markdown and HTML image tracking beacon stripping
         if policy.strip_markdown_beacons:
-            # Markdown beacons
-            for match in cls.MARKDOWN_IMAGE_BEACON_REGEX.finditer(cleaned_text):
-                url = match.group(2) or match.group(3)
+            # Markdown beacons, replaced with a harmless placeholder
+            def neutralize_inline(match: re.Match[str]) -> str:
+                alt = match.group(1)
+                url = _remote_markdown_url(match.group(2) or match.group(3))
+                if url is None:
+                    # A local image is kept, but an image in its alt text
+                    # is still checked.
+                    rest = match.group(0)[2 + len(alt) :]
+                    return "![" + cls.MARKDOWN_IMAGE_BEACON_REGEX.sub(neutralize_inline, alt) + rest
                 beacons_removed.append(url)
                 violations.append(
                     SecurityViolation(
@@ -159,18 +184,18 @@ class OutputSanitizer:
                         target=url,
                     )
                 )
+                return f"[BEACON NEUTRALIZED: {alt}]"
 
-            # Replace markdown beacons with harmless placeholder
-            cleaned_text = cls.MARKDOWN_IMAGE_BEACON_REGEX.sub(
-                r"[BEACON NEUTRALIZED: \1]", cleaned_text
-            )
+            cleaned_text = cls.MARKDOWN_IMAGE_BEACON_REGEX.sub(neutralize_inline, cleaned_text)
 
             # Reference style beacons, whose URL is in a definition
             # elsewhere in the text. Labels match ignoring case and runs of
             # whitespace, as in CommonMark.
             definitions: Dict[str, str] = {}
             for match in cls.REFERENCE_DEFINITION_REGEX.finditer(cleaned_text):
-                definitions.setdefault(cls._normalize_label(match.group(1)), match.group(2))
+                url = _remote_markdown_url(match.group(2))
+                if url is not None:
+                    definitions.setdefault(cls._normalize_label(match.group(1)), url)
 
             def neutralize_reference(match: re.Match[str]) -> str:
                 alt, label = match.group(1), match.group(2)
