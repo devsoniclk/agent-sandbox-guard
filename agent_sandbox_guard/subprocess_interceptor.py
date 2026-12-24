@@ -236,6 +236,37 @@ def _skip_command_prefix(argv: List[str], i: int) -> int:
     return i
 
 
+def _env_split_string(argv: List[str], i: int) -> Optional[List[str]]:
+    """When argv[i] is env's -S STRING (--split-string), return env with
+    STRING split into words in its place, then the words after it. None
+    otherwise.
+
+    "env -S 'sudo id'" runs sudo, and STRING may hold more options of env
+    ("env -S '-i sudo id'"), so the result is read as an env command again.
+    """
+    word = argv[i]
+    if word in ("-S", "--split-string"):
+        if i + 1 >= len(argv):
+            return None
+        return ["env"] + _words(argv[i + 1]) + argv[i + 2 :]
+    if word.startswith("--split-string="):
+        return ["env"] + _words(word[len("--split-string=") :]) + argv[i + 1 :]
+    if word.startswith("-") and not word.startswith("--"):
+        # A cluster such as "-iS" or "-S'sudo id'"; an option that takes a
+        # value ("-uS" unsets S) ends it.
+        for k, ch in enumerate(word[1:], start=1):
+            if ch in "uCP":
+                return None
+            if ch == "S":
+                value = word[k + 1 :]
+                if value:
+                    return ["env"] + _words(value) + argv[i + 1 :]
+                if i + 1 >= len(argv):
+                    return None
+                return ["env"] + _words(argv[i + 1]) + argv[i + 2 :]
+    return None
+
+
 def _resolve_executables(argv: List[str]) -> List[Tuple[str, List[str]]]:
     """Return (executable, argv) for each command argv runs, looking through
     variable assignments, wrappers such as ``env`` or ``nohup``, the
@@ -275,14 +306,22 @@ def _resolve_executables(argv: List[str]) -> List[Tuple[str, List[str]]]:
                 continue
             if executable in _COMMAND_WRAPPERS:
                 value_options = _COMMAND_WRAPPERS[executable]
+                split_argv: Optional[List[str]] = None
                 while i < len(current):
                     word = current[i]
+                    if executable == "env":
+                        split_argv = _env_split_string(current, i)
+                        if split_argv is not None:
+                            break
                     if word in value_options:
                         i += 2
                     elif word.startswith("-") or _ASSIGNMENT_RE.match(word) or _NUMBER_RE.match(word):
                         i += 1
                     else:
                         break
+                if split_argv is not None:
+                    pending.append(split_argv)
+                    break
                 if executable == "coproc" and current[i + 1 : i + 2] == ["{"]:
                     i += 1  # "coproc NAME { cmd; }" names the coprocess
                 i = _skip_command_prefix(current, i)

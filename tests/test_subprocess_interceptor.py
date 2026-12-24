@@ -345,3 +345,30 @@ def test_commands_timed_with_options_are_checked(cmd):
 def test_time_keyword_is_not_a_command_under_a_whitelist(cmd):
     policy = SandboxPolicy(allowed_commands=["ls"])
     assert SubprocessInterceptor.audit_command(cmd, policy)[0] is True
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "env -S 'sudo id'",
+        "env -S'sudo id'",
+        "env -iS 'sudo id'",
+        "env --split-string='sudo id'",
+        "env --split-string 'sudo id'",
+        "env -i -S 'nohup sudo id' extra",
+        "env -S 'FOO=1 sudo id'",
+        "env -S '-i sudo id'",
+        "env -S \"-S 'sudo id'\"",
+    ],
+)
+def test_env_split_string_commands_are_checked(cmd):
+    # env -S splits its value into the command and arguments it runs.
+    is_safe, _, violations = SubprocessInterceptor.audit_command(cmd, SandboxPolicy())
+    assert is_safe is False
+    assert any(v.category == "FORBIDDEN_BINARY_EXECUTION" for v in violations)
+
+
+@pytest.mark.parametrize("cmd", ["env -S 'ls -la'", "env -uS ls", "env -i ls"])
+def test_harmless_env_split_string_passes_a_whitelist(cmd):
+    policy = SandboxPolicy(allowed_commands=["env", "ls"])
+    assert SubprocessInterceptor.audit_command(cmd, policy)[0] is True
