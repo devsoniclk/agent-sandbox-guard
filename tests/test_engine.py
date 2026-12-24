@@ -151,3 +151,42 @@ def test_short_tool_keywords_match_whole_words_only(tool_name, operation):
     engine = SandboxGuardEngine(SandboxPolicy())
     verdict = engine.intercept_tool_call(tool_name, {"message": "hello"})
     assert verdict.operation == operation
+
+
+@pytest.mark.parametrize("key", ["target_file", "filepath", "filename"])
+def test_file_tools_check_every_known_path_argument(key):
+    # Cursor style tools name their path argument "target_file"; it must be
+    # checked rather than approved because "path" is absent.
+    engine = SandboxGuardEngine(SandboxPolicy(enforce_circuit_breaker=False))
+    verdict = engine.intercept_tool_call("read_file", {key: "/etc/shadow"})
+    assert verdict.is_allowed is False
+    assert verdict.target == "/etc/shadow"
+    assert any(v.category == "FORBIDDEN_PATH_ACCESS" for v in verdict.violations)
+
+
+def test_file_tools_check_all_paths_not_only_the_first():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        harmless = os.path.join(tmpdir, "notes.txt")
+        policy = SandboxPolicy(allowed_read_roots=[tmpdir], enforce_circuit_breaker=False)
+        engine = SandboxGuardEngine(policy)
+        verdict = engine.intercept_tool_call(
+            "read_file", {"path": harmless, "file_path": "/etc/shadow"}
+        )
+        assert verdict.is_allowed is False
+        assert verdict.sanitized_args["canonical_path"] == os.path.realpath(harmless)
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "arguments"),
+    [
+        ("read_file", {"source": "/etc/shadow"}),
+        ("write_file", {}),
+        ("bash", {"script": "sudo cat /etc/shadow"}),
+        ("fetch_url", {"href": "http://169.254.169.254/"}),
+    ],
+)
+def test_tool_calls_without_a_checkable_target_are_refused(tool_name, arguments):
+    engine = SandboxGuardEngine(SandboxPolicy(allow_network=True, enforce_circuit_breaker=False))
+    verdict = engine.intercept_tool_call(tool_name, arguments)
+    assert verdict.is_allowed is False
+    assert [v.category for v in verdict.violations] == ["MISSING_TARGET_ARGUMENT"]

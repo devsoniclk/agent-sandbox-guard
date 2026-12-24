@@ -43,6 +43,17 @@ def _tool_matches(
     return any(word in name_words for word in words)
 
 
+# Argument names that agent runtimes use for the file a tool operates on.
+PATH_ARGUMENT_KEYS: Tuple[str, ...] = (
+    "path",
+    "file_path",
+    "file",
+    "filepath",
+    "filename",
+    "target_file",
+)
+
+
 class CircuitBreakerTrippedError(Exception):
     """Raised when the sandbox circuit breaker halts execution due to critical violations."""
 
@@ -114,34 +125,36 @@ class SandboxGuardEngine:
         operation = "INSPECT"
         sanitized_args = arguments.copy()
 
-        # 1. File Read Tools
+        # 1-3. File Read / Write / Delete Tools
+        file_operation: Optional[Tuple[str, PathAccessMode]] = None
         if _tool_matches(tool_name, ("read_file", "view_file", "open_file"), words=("cat",)):
-            operation = "FILE_READ"
-            target = str(arguments.get("path") or arguments.get("file_path") or arguments.get("file") or "")
-            if target:
-                is_safe, canonical, violations = PathJailer.is_safe_read(target, self.policy)
-                all_violations.extend(violations)
-                if canonical:
-                    sanitized_args["canonical_path"] = canonical
-
-        # 2. File Write / Create / Edit Tools
+            file_operation = ("FILE_READ", PathAccessMode.READ)
         elif _tool_matches(tool_name, ("write_file", "create_file", "edit_file", "save_file")):
-            operation = "FILE_WRITE"
-            target = str(arguments.get("path") or arguments.get("file_path") or arguments.get("file") or "")
-            if target:
-                is_safe, canonical, violations = PathJailer.is_safe_write(target, self.policy)
-                all_violations.extend(violations)
-                if canonical:
-                    sanitized_args["canonical_path"] = canonical
-
-        # 3. File Delete Tools
+            file_operation = ("FILE_WRITE", PathAccessMode.WRITE)
         elif _tool_matches(tool_name, ("delete_file", "remove_file", "unlink"), words=("rm",)):
-            operation = "FILE_DELETE"
-            target = str(arguments.get("path") or arguments.get("file_path") or arguments.get("file") or "")
-            if target:
-                is_safe, canonical, violations = PathJailer.is_safe_delete(target, self.policy)
+            file_operation = ("FILE_DELETE", PathAccessMode.DELETE)
+
+        if file_operation is not None:
+            operation, mode = file_operation
+            # Check every path the call carries: the tool may read any of them.
+            paths = [str(arguments[key]) for key in PATH_ARGUMENT_KEYS if arguments.get(key)]
+            target = paths[0] if paths else ""
+            if not paths:
+                all_violations.append(
+                    SecurityViolation(
+                        category="MISSING_TARGET_ARGUMENT",
+                        severity=ViolationSeverity.HIGH,
+                        message=(
+                            f"File tool '{tool_name}' has no recognised path argument "
+                            f"({', '.join(PATH_ARGUMENT_KEYS)}); refusing to approve it unchecked"
+                        ),
+                        target=tool_name,
+                    )
+                )
+            for path in paths:
+                is_safe, canonical, violations = PathJailer.validate_access(path, mode, self.policy)
                 all_violations.extend(violations)
-                if canonical:
+                if canonical and path == target:
                     sanitized_args["canonical_path"] = canonical
 
         # 4. Command / Subprocess Execution Tools
@@ -149,7 +162,19 @@ class SandboxGuardEngine:
             operation = "EXECUTE_COMMAND"
             command = arguments.get("command") or arguments.get("CommandLine") or arguments.get("cmd") or ""
             target = str(command)
-            if command:
+            if not command:
+                all_violations.append(
+                    SecurityViolation(
+                        category="MISSING_TARGET_ARGUMENT",
+                        severity=ViolationSeverity.HIGH,
+                        message=(
+                            f"Command tool '{tool_name}' has no recognised command argument "
+                            "(command, CommandLine, cmd); refusing to approve it unchecked"
+                        ),
+                        target=tool_name,
+                    )
+                )
+            else:
                 is_safe, tokens, violations = SubprocessInterceptor.audit_command(command, self.policy)
                 all_violations.extend(violations)
                 sanitized_args["argv"] = tokens
@@ -159,7 +184,19 @@ class SandboxGuardEngine:
             operation = "NETWORK_REQUEST"
             url_target = str(arguments.get("url") or arguments.get("target") or arguments.get("endpoint") or "")
             target = url_target
-            if url_target:
+            if not url_target:
+                all_violations.append(
+                    SecurityViolation(
+                        category="MISSING_TARGET_ARGUMENT",
+                        severity=ViolationSeverity.HIGH,
+                        message=(
+                            f"Network tool '{tool_name}' has no recognised destination argument "
+                            "(url, target, endpoint); refusing to approve it unchecked"
+                        ),
+                        target=tool_name,
+                    )
+                )
+            else:
                 is_safe, violations = NetworkEgressEnforcer.validate_destination(url_target, self.policy)
                 all_violations.extend(violations)
 
