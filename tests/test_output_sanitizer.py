@@ -48,3 +48,14 @@ def test_output_byte_truncation():
     assert out.cleaned_length < 2000
     assert "[OUTPUT TRUNCATED BY AGENT-SANDBOX-GUARD]" in out.cleaned_text
     assert any(v.category == "OUTPUT_SIZE_EXCEEDED" for v in out.violations)
+
+
+@pytest.mark.parametrize("char", ["A", "\u00e9", "\u4e2d", "\U0001F600"])
+def test_truncated_output_fits_the_byte_limit(char):
+    # The limit is in bytes: text of 2, 3 or 4 byte characters must be cut
+    # to it too, and plain ASCII must keep the whole budget, not half.
+    policy = SandboxPolicy(max_output_bytes=1000)
+    out = OutputSanitizer.sanitize(char * 2000, policy)
+    size = len(out.cleaned_text.encode("utf-8"))
+    assert 1000 - len(char.encode("utf-8")) < size <= 1000
+    assert out.cleaned_text.endswith("[OUTPUT TRUNCATED BY AGENT-SANDBOX-GUARD]")
