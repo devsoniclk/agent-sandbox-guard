@@ -39,6 +39,65 @@ def _remote_markdown_url(destination: str) -> Optional[str]:
     return url if _REMOTE_URL_RE.match(url) else None
 
 
+_HTML_SPACE = " \t\n\f\r"
+
+
+def _read_tag_attributes(text: str, pos: int) -> Tuple[Dict[str, str], int]:
+    """Read the attributes of the HTML tag whose name ends at text[pos].
+
+    Returns the attributes, the first value of each name winning as in a
+    browser, and the index after the closing ">". A tag or quoted value
+    left open runs to the end of the text, which more output may follow.
+    """
+    attributes: Dict[str, str] = {}
+    i = pos
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in _HTML_SPACE or ch == "/":
+            i += 1
+            continue
+        if ch == ">":
+            return attributes, i + 1
+        name_start = i
+        i += 1
+        while i < n and text[i] not in _HTML_SPACE and text[i] not in "/>=":
+            i += 1
+        name = text[name_start:i].lower()
+        j = i
+        while j < n and text[j] in _HTML_SPACE:
+            j += 1
+        value = ""
+        if j < n and text[j] == "=":
+            j += 1
+            while j < n and text[j] in _HTML_SPACE:
+                j += 1
+            if j < n and text[j] in "\"'":
+                close = text.find(text[j], j + 1)
+                if close == -1:
+                    close = n
+                value = text[j + 1 : close]
+                i = close + 1
+            else:
+                i = j
+                while i < n and text[i] not in _HTML_SPACE and text[i] != ">":
+                    i += 1
+                value = text[j:i]
+        attributes.setdefault(name, value)
+    return attributes, n
+
+
+def _remote_html_url(value: str) -> Optional[str]:
+    """Return the URL an img src attribute fetches when it is remote.
+
+    Browsers decode character references in attribute values, trim spaces
+    around a URL and drop tabs and newlines inside it, so
+    src="&#104;ttps://host" fetches https://host.
+    """
+    url = re.sub(r"[\t\n\r]", "", html.unescape(value)).strip()
+    return url if _REMOTE_URL_RE.match(url) else None
+
+
 class OutputSanitizer:
     """Sanitizes tool return payloads and model context to neutralize prompt injection and data exfiltration."""
 
@@ -57,13 +116,9 @@ class OutputSanitizer:
         r"""(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)""",
         re.IGNORECASE,
     )
-    # src="url", src='url' or an unquoted src=url, also protocol relative.
-    HTML_IMG_BEACON_REGEX = re.compile(
-        r"""<img\s+[^>]*?(?<![\w-])src\s*=\s*(?:"((?:https?:)?//[^"]+)"|'((?:https?:)?//[^']+)'"""
-        r"""|((?:https?:)?//[^\s"'>]+))[^>]*>""",
-        re.IGNORECASE,
-    )
-    _HTML_IMG_START_REGEX = re.compile(r"<img\s", re.IGNORECASE)
+    # The start of an img tag. Browsers also read "<image" as "<img", and
+    # "/" separates the tag name from its attributes as a space does.
+    _HTML_IMG_START_REGEX = re.compile(r"<im(?:g|age)(?=[\s/])", re.IGNORECASE)
     # A link reference definition, "[label]: url". The URL may sit on the
     # next line and be wrapped in <...>.
     REFERENCE_DEFINITION_REGEX = re.compile(
@@ -99,31 +154,26 @@ class OutputSanitizer:
         return " ".join(label.split()).casefold()
 
     @classmethod
-    def _find_html_beacons(cls, text: str) -> List["re.Match[str]"]:
-        """Find the HTML img beacons in text, in time linear in its length.
+    def _find_html_beacons(cls, text: str) -> List[Tuple[int, int, str]]:
+        """Find the HTML img beacons in text as (start, end, url).
 
-        finditer retries the pattern at every "<img" up to the next ">",
-        which is quadratic in text full of "<img" without ">". An "<img"
-        before that ">" lies inside the earlier tag, and whatever it could
-        match the earlier start matches too, so the scan resumes after it.
+        Each tag is read as a browser reads it: a ">" inside a quoted
+        attribute value does not end the tag, "/" separates attributes, the
+        first src wins and its character references are decoded. Every
+        character is read once, so the time is linear in the text.
         """
-        matches: List["re.Match[str]"] = []
+        beacons: List[Tuple[int, int, str]] = []
         pos = 0
         while True:
             start = cls._HTML_IMG_START_REGEX.search(text, pos)
             if start is None:
                 break
-            end = text.find(">", start.end())
-            if end == -1:
-                # No tag after this point is ever closed.
-                break
-            match = cls.HTML_IMG_BEACON_REGEX.match(text, start.start())
-            if match:
-                matches.append(match)
-                pos = match.end()
-            else:
-                pos = end + 1
-        return matches
+            attributes, end = _read_tag_attributes(text, start.end())
+            url = _remote_html_url(attributes.get("src", ""))
+            if url is not None:
+                beacons.append((start.start(), end, url))
+            pos = end
+        return beacons
 
     @classmethod
     def sanitize(
@@ -220,8 +270,7 @@ class OutputSanitizer:
 
             # HTML beacons
             html_beacons = cls._find_html_beacons(cleaned_text)
-            for match in html_beacons:
-                url = next(group for group in match.groups() if group)
+            for _, _, url in html_beacons:
                 beacons_removed.append(url)
                 violations.append(
                     SecurityViolation(
@@ -234,10 +283,10 @@ class OutputSanitizer:
 
             pieces: List[str] = []
             pos = 0
-            for match in html_beacons:
-                pieces.append(cleaned_text[pos : match.start()])
+            for start, end, _ in html_beacons:
+                pieces.append(cleaned_text[pos:start])
                 pieces.append("[HTML IMAGE BEACON NEUTRALIZED]")
-                pos = match.end()
+                pos = end
             pieces.append(cleaned_text[pos:])
             cleaned_text = "".join(pieces)
 
