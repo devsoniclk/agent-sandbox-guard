@@ -414,3 +414,30 @@ def test_commands_split_by_line_continuations_are_checked(cmd):
 def test_line_continuation_inside_a_command_passes_a_whitelist():
     policy = SandboxPolicy(allowed_commands=["ls"])
     assert SubprocessInterceptor.audit_command("ls \\\n  -la", policy)[0] is True
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "$'sudo' id",
+        "$'\\x73udo' id",
+        "$'\\163udo' id",
+        "$'\\u0073udo' id",
+        "$'su'do id",
+        '$"sudo" id',
+        "ls; $'s\\x75do' id",
+        "bash -c $'ls\\nsudo id'",
+        "eval $'sudo\\x20id'",
+    ],
+)
+def test_commands_written_with_ansi_c_or_locale_quoting_are_checked(cmd):
+    # bash decodes $'...' escapes and reads $"..." as a quoted word.
+    is_safe, _, violations = SubprocessInterceptor.audit_command(cmd, SandboxPolicy())
+    assert is_safe is False
+    assert any(v.category == "FORBIDDEN_BINARY_EXECUTION" for v in violations)
+
+
+@pytest.mark.parametrize("cmd", ["echo $'a;b'", "echo $'a\\tb' $\"c d\"", "echo \"$'sudo'\""])
+def test_ansi_c_quoted_arguments_pass_a_whitelist(cmd):
+    policy = SandboxPolicy(allowed_commands=["echo"])
+    assert SubprocessInterceptor.audit_command(cmd, policy)[0] is True
