@@ -104,3 +104,38 @@ def test_to_jsonl():
     parsed = json.loads(lines[0])
     assert parsed["agent_id"] == "agent-1"
     assert parsed["target"] == "target_1"
+
+
+def test_tampering_with_record_metadata_is_detected():
+    # The engine stores the tool call's arguments in the metadata, so an
+    # edit there must break verification like an edit to any other field.
+    ledger = AuditLedger()
+    record = ledger.record_action(
+        agent_id="agent-1",
+        tool_name="bash",
+        operation="EXECUTE_COMMAND",
+        target="rm -rf /",
+        is_allowed=False,
+        violations=[],
+        metadata={"arguments": "{'command': 'rm -rf /'}"},
+    )
+    assert ledger.verify_integrity() is True
+
+    record.metadata["arguments"] = "{'command': 'ls'}"
+    assert ledger.verify_integrity() is False
+
+
+def test_metadata_passed_in_is_copied_not_shared():
+    ledger = AuditLedger()
+    metadata = {"arguments": "a"}
+    ledger.record_action(
+        agent_id="agent-1",
+        tool_name="tool",
+        operation="OP",
+        target="t",
+        is_allowed=True,
+        violations=[],
+        metadata=metadata,
+    )
+    metadata["arguments"] = "b"
+    assert ledger.verify_integrity() is True
