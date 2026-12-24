@@ -115,3 +115,19 @@ def test_symlink_swapped_in_after_first_check_is_resolved_again():
         assert is_safe is False
         assert canonical == os.path.realpath(secret_file)
         assert any(v.category == "SANDBOX_ESCAPE_ATTEMPT" for v in violations)
+
+
+@pytest.mark.parametrize(
+    "name", [".env.local", ".env.production", ".env.development.local", ".env.prod"]
+)
+def test_dotenv_variants_are_credential_files(name):
+    # Frameworks such as Next.js and Vite load these alongside .env.
+    policy = SandboxPolicy()
+    violations = PathJailer.check_forbidden_paths(f"/tmp/workspace/{name}", policy)
+    assert [v.category for v in violations] == ["SENSITIVE_CREDENTIAL_FILE"]
+
+
+@pytest.mark.parametrize("name", [".env.example", ".env.sample", ".env.template", ".envrc.md", "x.env"])
+def test_dotenv_templates_and_lookalikes_are_not_credential_files(name):
+    policy = SandboxPolicy()
+    assert PathJailer.check_forbidden_paths(f"/tmp/workspace/{name}", policy) == []
