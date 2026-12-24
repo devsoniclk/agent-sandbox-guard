@@ -37,6 +37,7 @@ _COMMAND_WRAPPERS = {
     "setsid": frozenset(),
     "stdbuf": frozenset({"-i", "-o", "-e"}),
     "xargs": frozenset({"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"}),
+    "coproc": frozenset(),
 }
 
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish"})
@@ -228,8 +229,8 @@ def _skip_command_prefix(argv: List[str], i: int) -> int:
 
 def _resolve_executables(argv: List[str]) -> List[Tuple[str, List[str]]]:
     """Return (executable, argv) for each command argv runs, looking through
-    variable assignments, wrappers such as ``env`` or ``nohup``, and the
-    script given to ``sh -c``.
+    variable assignments, wrappers such as ``env`` or ``nohup``, the
+    script given to ``sh -c`` or ``eval``, and function bodies.
 
     Works through a queue rather than recursing, so a long chain of
     wrappers or nested shells cannot exhaust the interpreter's stack. Each
@@ -247,6 +248,10 @@ def _resolve_executables(argv: List[str]) -> List[Tuple[str, List[str]]]:
             body = [j for j in range(i + 1, len(current)) if current[j] in ("do", "{")]
             if body:
                 pending.append(current[body[0] + 1 :])
+            continue
+        if i < len(current) and current[i] == "function":
+            # "function NAME { body": the name is not a command, the body is.
+            pending.append(current[i + 2 :])
             continue
         while i < len(current):
             executable = os.path.basename(current[i]).lower()
@@ -269,8 +274,16 @@ def _resolve_executables(argv: List[str]) -> List[Tuple[str, List[str]]]:
                         i += 1
                     else:
                         break
+                if executable == "coproc" and current[i + 1 : i + 2] == ["{"]:
+                    i += 1  # "coproc NAME { cmd; }" names the coprocess
                 i = _skip_command_prefix(current, i)
                 continue
+            if executable == "eval":
+                # eval joins its arguments with spaces and runs them as a
+                # shell line, as sh -c does with its script.
+                script = " ".join(current[i:])
+                pending.extend(_words(piece) for piece in _split_shell_line(script))
+                break
             if executable in _SHELLS:
                 for j in range(i, len(current)):
                     word = current[j]

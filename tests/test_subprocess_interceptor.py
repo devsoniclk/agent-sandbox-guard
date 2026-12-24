@@ -266,3 +266,30 @@ def test_commands_in_loops_and_cases_are_still_checked(cmd):
     is_safe, tokens, violations = SubprocessInterceptor.audit_command(cmd, policy)
     assert is_safe is False
     assert any(v.target == "sudo" for v in violations)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "eval sudo id",
+        "eval 'ls; sudo id'",
+        "coproc sudo id",
+        "coproc worker { sudo id; }",
+        "function f { sudo id; }; f",
+    ],
+)
+def test_eval_coproc_and_function_bodies_are_checked(cmd):
+    # Each of these runs sudo, but only the first word used to be checked.
+    is_safe, tokens, violations = SubprocessInterceptor.audit_command(cmd, SandboxPolicy())
+    assert is_safe is False
+    assert any(v.category == "FORBIDDEN_BINARY_EXECUTION" for v in violations)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    ["eval 'ls; echo done'", "coproc worker { ls; }", "function greet { echo hi; }"],
+)
+def test_harmless_eval_coproc_and_function_pass_a_whitelist(cmd):
+    policy = SandboxPolicy(allowed_commands=["eval", "coproc", "echo", "ls"])
+    is_safe, tokens, violations = SubprocessInterceptor.audit_command(cmd, policy)
+    assert is_safe is True, [v.target for v in violations]
