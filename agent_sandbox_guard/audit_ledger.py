@@ -40,6 +40,7 @@ class AuditLedger:
         target: str,
         is_allowed: bool,
         violations: List[SecurityViolation],
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> str:
         """Compute deterministic SHA-256 hash for an audit record."""
         payload = {
@@ -52,8 +53,11 @@ class AuditLedger:
             "target": target,
             "is_allowed": is_allowed,
             "violations": [v.to_dict() for v in violations],
+            # The metadata carries the tool call's arguments, so it is
+            # covered by the hash like every other field.
+            "metadata": metadata or {},
         }
-        serialized = json.dumps(payload, sort_keys=True)
+        serialized = json.dumps(payload, sort_keys=True, default=str)
         return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
     def record_action(
@@ -70,6 +74,7 @@ class AuditLedger:
         record_id = str(uuid.uuid4())
         timestamp = time.time()
         previous_hash = self._latest_hash
+        metadata = dict(metadata or {})
 
         record_hash = self._compute_hash(
             previous_hash=previous_hash,
@@ -81,6 +86,7 @@ class AuditLedger:
             target=target,
             is_allowed=is_allowed,
             violations=violations,
+            metadata=metadata,
         )
 
         record = AuditRecord(
@@ -94,7 +100,7 @@ class AuditLedger:
             violations=violations,
             record_hash=record_hash,
             previous_hash=previous_hash,
-            metadata=metadata or {},
+            metadata=metadata,
         )
 
         self.records.append(record)
@@ -141,6 +147,7 @@ class AuditLedger:
                 target=record.target,
                 is_allowed=record.is_allowed,
                 violations=record.violations,
+                metadata=record.metadata,
             )
 
             if recalculated != record.record_hash:
