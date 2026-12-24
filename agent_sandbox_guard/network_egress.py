@@ -85,10 +85,18 @@ class NetworkEgressEnforcer:
         if not target_url_or_host:
             return True, []
 
-        # Parse target as URL or raw host
-        if "://" in target_url_or_host:
+        # Parse target as URL or raw host. A target without a scheme, such
+        # as "169.254.169.254/latest" or "user@host:80", is read as the
+        # authority of a URL, the way curl and wget read it.
+        bare_ipv6 = "://" not in target_url_or_host and (
+            not target_url_or_host.startswith("[") and target_url_or_host.count(":") > 1
+        )
+        if bare_ipv6:
+            hostname = target_url_or_host
+        else:
+            url = target_url_or_host if "://" in target_url_or_host else "//" + target_url_or_host
             try:
-                hostname = urlparse(target_url_or_host).hostname or ""
+                hostname = urlparse(url).hostname or ""
             except ValueError as err:
                 # e.g. an unclosed "[" around an IPv6 host
                 violations.append(
@@ -100,12 +108,6 @@ class NetworkEgressEnforcer:
                     )
                 )
                 return False, violations
-        elif target_url_or_host.startswith("[") and "]" in target_url_or_host:
-            hostname = target_url_or_host[1 : target_url_or_host.index("]")]
-        elif target_url_or_host.count(":") > 1:
-            hostname = target_url_or_host  # a bare IPv6 address
-        else:
-            hostname = target_url_or_host.split(":")[0]
 
         hostname_lower = _normalize_host(hostname)
 

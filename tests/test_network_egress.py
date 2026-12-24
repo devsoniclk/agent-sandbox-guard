@@ -103,3 +103,29 @@ def test_localhost_still_reachable_when_allowed():
     policy = SandboxPolicy(allow_network=True, allowed_domains=["localhost"])
     is_safe, violations = NetworkEgressEnforcer.validate_destination("http://localhost:8080/", policy)
     assert is_safe is True, violations
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "169.254.169.254/latest/meta-data/",
+        "metadata.google.internal/computeMetadata/v1/",
+        "169.254.169.254?x=1",
+        "admin@169.254.169.254",
+        "127.0.0.1/admin",
+        "localhost/admin",
+    ],
+)
+def test_destination_without_a_scheme_is_judged_by_its_host(target):
+    # curl and wget accept "host/path" without a scheme; the path must not
+    # hide the host from the metadata and private address checks.
+    policy = SandboxPolicy(allow_network=True)
+    is_allowed, violations = NetworkEgressEnforcer.validate_destination(target, policy)
+    assert is_allowed is False
+    assert violations[0].category in ("CLOUD_METADATA_SSRF_ATTEMPT", "INTERNAL_NETWORK_SSRF_DEFENSE")
+
+
+@pytest.mark.parametrize("target", ["example.com", "example.com:443", "api.example.com/v1/items?q=1"])
+def test_allowed_destination_without_a_scheme_still_passes(target):
+    policy = SandboxPolicy(allow_network=True, allowed_domains=["example.com"])
+    assert NetworkEgressEnforcer.validate_destination(target, policy) == (True, [])
