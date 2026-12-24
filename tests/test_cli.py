@@ -112,3 +112,13 @@ def test_cli_scan_still_skips_vendored_directories(capsys):
         ret = main(["scan", tmpdir, "--json"])
         assert ret == 0
         assert json.loads(capsys.readouterr().out)["findings"] == []
+
+
+def test_cli_audit_cmd_can_disable_subprocesses(capsys):
+    # --allow-subprocesses defaulted to True with store_true, so there was
+    # no way to audit against a policy that forbids subprocesses.
+    assert main(["audit-cmd", "ls -la", "--json"]) == 0
+    capsys.readouterr()
+    assert main(["audit-cmd", "ls -la", "--no-allow-subprocesses", "--json"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert [v["category"] for v in data["violations"]] == ["SUBPROCESS_BLOCKED"]

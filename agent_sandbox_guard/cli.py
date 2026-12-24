@@ -40,7 +40,13 @@ def create_parser() -> argparse.ArgumentParser:
     # audit-cmd
     p_cmd = subparsers.add_parser("audit-cmd", help="Audit a shell command for dangerous binaries and reverse shells")
     p_cmd.add_argument("command", help="Command string or executable")
-    p_cmd.add_argument("--allow-subprocesses", action="store_true", default=True)
+    p_cmd.add_argument(
+        "--allow-subprocesses",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Audit against a policy that allows subprocesses; "
+        "--no-allow-subprocesses refuses every command",
+    )
     p_cmd.add_argument("--json", action="store_true", help="Output results in JSON format")
 
     # sanitize
