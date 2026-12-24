@@ -534,7 +534,11 @@ class SubprocessInterceptor:
         if not policy.sanitize_environment:
             return source_env
 
-        compiled_patterns = [re.compile(p) for p in policy.forbidden_env_patterns]
+        # Names are case sensitive on POSIX, so github_token reaches a child
+        # as surely as GITHUB_TOKEN does: match the patterns in any case.
+        compiled_patterns = [
+            re.compile(p, re.IGNORECASE) for p in policy.forbidden_env_patterns
+        ]
         sanitized: Dict[str, str] = {}
 
         for key, val in source_env.items():

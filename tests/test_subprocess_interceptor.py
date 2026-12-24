@@ -94,6 +94,19 @@ def test_sanitize_environment():
 
 
 @pytest.mark.parametrize(
+    "name",
+    ["github_token", "openai_api_key", "Aws_Secret_Access_Key", "db_password", "ssh_auth_sock"],
+)
+def test_sanitize_environment_ignores_name_case(name):
+    # Environment names are case sensitive on POSIX, so a lowercase or mixed
+    # case credential reaches the child unless the patterns ignore case.
+    env = {"PATH": "/usr/bin", "home_dir": "/home/dev", name: "secret"}
+    clean = SubprocessInterceptor.sanitize_environment(env, SandboxPolicy())
+    assert name not in clean
+    assert clean == {"PATH": "/usr/bin", "home_dir": "/home/dev"}
+
+
+@pytest.mark.parametrize(
     "cmd",
     [
         "ls; sudo cat /etc/shadow",
