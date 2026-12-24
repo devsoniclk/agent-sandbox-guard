@@ -169,3 +169,43 @@ def test_blank_allowed_domain_entry_matches_no_host(allowed):
     is_safe, violations = NetworkEgressEnforcer.validate_destination("http:///x", policy)
     assert is_safe is False
     assert violations[0].category == "DOMAIN_NOT_WHITELISTED"
+
+
+@pytest.mark.parametrize(
+    "target, category",
+    [
+        ("http://\uff11\uff16\uff19.\uff12\uff15\uff14.\uff11\uff16\uff19.\uff12\uff15\uff14/latest", "CLOUD_METADATA_SSRF_ATTEMPT"),
+        ("http://169\u3002254\u3002169\u3002254/latest", "CLOUD_METADATA_SSRF_ATTEMPT"),
+        ("http://\uff11\uff12\uff17.\uff10.\uff10.\uff11/admin", "INTERNAL_NETWORK_SSRF_DEFENSE"),
+        ("http://127\uff0e0\uff0e0\uff0e1/admin", "INTERNAL_NETWORK_SSRF_DEFENSE"),
+        ("http://\uff4c\uff4f\uff43\uff41\uff4c\uff48\uff4f\uff53\uff54/", "INTERNAL_NETWORK_SSRF_DEFENSE"),
+    ],
+)
+def test_internal_hosts_blocked_in_unicode_spellings(target, category):
+    # curl and Python resolve fullwidth digits and ideographic full stops to
+    # the ASCII host (IDNA mapping), so they must be judged as that host.
+    policy = SandboxPolicy(allow_network=True)
+    is_safe, violations = NetworkEgressEnforcer.validate_destination(target, policy)
+    assert is_safe is False
+    assert violations[0].category == category
+
+
+@pytest.mark.parametrize(
+    "allowed, target",
+    [
+        ("api.github.com", "https://api\u3002github\u3002com/repos"),
+        ("b\u00fccher.de", "https://xn--bcher-kva.de/"),
+        ("xn--bcher-kva.de", "https://B\u00dcCHER.de/"),
+    ],
+)
+def test_internationalized_hosts_match_their_ascii_spelling(allowed, target):
+    policy = SandboxPolicy(allow_network=True, allowed_domains=[allowed])
+    assert NetworkEgressEnforcer.validate_destination(target, policy) == (True, [])
+
+
+def test_host_that_idna_cannot_encode_is_still_judged():
+    # A label longer than 63 characters makes the IDNA codec raise.
+    policy = SandboxPolicy(allow_network=True, allowed_domains=["example.com"])
+    is_safe, violations = NetworkEgressEnforcer.validate_destination("http://" + "\u00fc" * 70 + ".com/", policy)
+    assert is_safe is False
+    assert violations[0].category == "DOMAIN_NOT_WHITELISTED"
