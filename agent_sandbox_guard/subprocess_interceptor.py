@@ -142,7 +142,10 @@ def _split_shell_line(line: str) -> List[str]:
             if ch == "'":
                 quote = None
         elif ch == "\\":
-            buf.append(line[i : i + 2])
+            # A backslash before a newline joins the lines, so the shell
+            # reads "su\<newline>do" as "sudo"; other escapes are kept.
+            if nxt != "\n":
+                buf.append(line[i : i + 2])
             i += 2
             continue
         elif ch == "$" and nxt == "(" and _is_arithmetic(line, i + 1):

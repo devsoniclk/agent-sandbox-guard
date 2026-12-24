@@ -397,3 +397,20 @@ def test_shell_script_after_options_that_follow_c_is_checked(cmd):
 def test_shell_operands_that_are_not_a_c_script_pass_a_whitelist(cmd):
     policy = SandboxPolicy(allowed_commands=["bash", "sh", "ls"])
     assert SubprocessInterceptor.audit_command(cmd, policy)[0] is True
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    ["su\\\ndo id", "ls; s\\\nu\\\ndo id", "\"su\\\ndo\" id", "env \\\nsudo id", "bash -c 'su\\\ndo id'"],
+)
+def test_commands_split_by_line_continuations_are_checked(cmd):
+    # The shell removes a backslash and the newline after it before it
+    # reads the words, outside quotes and inside double quotes.
+    is_safe, _, violations = SubprocessInterceptor.audit_command(cmd, SandboxPolicy())
+    assert is_safe is False
+    assert any(v.category == "FORBIDDEN_BINARY_EXECUTION" for v in violations)
+
+
+def test_line_continuation_inside_a_command_passes_a_whitelist():
+    policy = SandboxPolicy(allowed_commands=["ls"])
+    assert SubprocessInterceptor.audit_command("ls \\\n  -la", policy)[0] is True
