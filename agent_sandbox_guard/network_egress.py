@@ -7,7 +7,7 @@ import re
 import socket
 import unicodedata
 from typing import List, Tuple
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from agent_sandbox_guard.types import (
     SandboxPolicy,
@@ -23,12 +23,15 @@ _LEGACY_IPV4_RE = re.compile(r"^(?:0x[0-9a-f]*|\d+)(?:\.(?:0x[0-9a-f]*|\d+)){0,3
 def _normalize_host(hostname: str) -> str:
     """Return the canonical spelling of a host name or IP address.
 
-    Maps a non ASCII name to its IDNA (punycode) form, lowercases, drops a
-    trailing dot and IPv6 brackets, rewrites numeric IPv4 spellings to
-    dotted quads and IPv4 mapped IPv6 addresses to the IPv4 address, so
-    every spelling of one host is judged the same way.
+    Decodes percent escapes, maps a non ASCII name to its IDNA (punycode)
+    form, lowercases, drops a trailing dot and IPv6 brackets, rewrites
+    numeric IPv4 spellings to dotted quads and IPv4 mapped IPv6 addresses
+    to the IPv4 address, so every spelling of one host is judged the same
+    way.
     """
-    host = hostname.strip()
+    # curl and WHATWG URL parsers (browsers, Node fetch) decode percent
+    # escapes in the host, so http://%31%32%37.0.0.1/ reaches 127.0.0.1.
+    host = unquote(hostname).strip()
     if not host.isascii():
         # HTTP clients and getaddrinfo map fullwidth digits and letters and
         # ideographic full stops to ASCII before resolving, so 127.0.0.1
