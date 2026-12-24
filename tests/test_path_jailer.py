@@ -89,3 +89,29 @@ def test_symlink_directory_escape():
             is_safe, canonical, violations = PathJailer.is_safe_read(attempted_path, policy)
             assert is_safe is False
             assert any(v.category == "SANDBOX_ESCAPE_ATTEMPT" for v in violations)
+
+
+def test_symlink_swapped_in_after_first_check_is_resolved_again():
+    # A path that was a plain file when first checked must be resolved
+    # afresh on the next check, or a symlink planted in its place later
+    # would be judged by the stale answer.
+    with tempfile.TemporaryDirectory() as sandbox_dir, tempfile.TemporaryDirectory() as outside_dir:
+        secret_file = os.path.join(outside_dir, "secret.txt")
+        with open(secret_file, "w") as f:
+            f.write("topsecret")
+
+        policy = SandboxPolicy(allowed_read_roots=[sandbox_dir])
+        notes = os.path.join(sandbox_dir, "notes.txt")
+        with open(notes, "w") as f:
+            f.write("harmless")
+
+        is_safe, _, _ = PathJailer.is_safe_read(notes, policy)
+        assert is_safe is True
+
+        os.remove(notes)
+        os.symlink(secret_file, notes)
+
+        is_safe, canonical, violations = PathJailer.is_safe_read(notes, policy)
+        assert is_safe is False
+        assert canonical == os.path.realpath(secret_file)
+        assert any(v.category == "SANDBOX_ESCAPE_ATTEMPT" for v in violations)
