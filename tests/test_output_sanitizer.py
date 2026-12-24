@@ -59,3 +59,51 @@ def test_truncated_output_fits_the_byte_limit(char):
     size = len(out.cleaned_text.encode("utf-8"))
     assert 1000 - len(char.encode("utf-8")) < size <= 1000
     assert out.cleaned_text.endswith("[OUTPUT TRUNCATED BY AGENT-SANDBOX-GUARD]")
+
+
+@pytest.mark.parametrize(
+    "hostile",
+    [
+        "![a](" * 20_000,
+        "![a](https://x?" * 7_000,
+        "<img " * 20_000,
+        "<img src='https://x" * 5_000,
+        "<system_override>" * 6_000,
+        "base64 -d |" * 9_000,
+    ],
+)
+def test_sanitize_is_linear_on_hostile_output(hostile):
+    # Each of these took from seconds to minutes when a pattern was retried
+    # from every start to the end of the text; well under a second now.
+    import time
+
+    started = time.perf_counter()
+    OutputSanitizer.sanitize(hostile, SandboxPolicy())
+    assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    ("raw", "alt"),
+    [
+        ("![a\\]b](https://evil.test/p?t=1)", "a\\]b"),
+        ("![[x] y](https://evil.test/p?t=1)", "[x] y"),
+        ("![[[x]]](https://evil.test/p?t=1)", "[[x]]"),
+    ],
+)
+def test_markdown_beacon_alt_text_with_brackets(raw, alt):
+    out = OutputSanitizer.sanitize(raw, SandboxPolicy())
+    assert out.beacons_removed == ["https://evil.test/p?t=1"]
+    assert out.cleaned_text == f"[BEACON NEUTRALIZED: {alt}]"
+
+
+def test_harmless_image_before_a_beacon_is_kept():
+    raw = "![logo](logo.png) ![t](https://evil.test/p?t=1)"
+    out = OutputSanitizer.sanitize(raw, SandboxPolicy())
+    assert out.cleaned_text == "![logo](logo.png) [BEACON NEUTRALIZED: t]"
+
+
+def test_html_beacon_after_stray_img_tags_is_found():
+    raw = '<img alt="x" <img data-x=1> text <img width=1 src="https://evil.test/p?t=1">'
+    out = OutputSanitizer.sanitize(raw, SandboxPolicy())
+    assert out.beacons_removed == ["https://evil.test/p?t=1"]
+    assert out.cleaned_text == '<img alt="x" <img data-x=1> text [HTML IMAGE BEACON NEUTRALIZED]'
