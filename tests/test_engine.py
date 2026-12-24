@@ -123,3 +123,31 @@ def test_audit_summary():
     assert summary["actions_blocked"] == 1
     assert summary["total_violations"] >= 1
     assert summary["ledger_integrity_verified"] is True
+
+
+@pytest.mark.parametrize("tool_name", ["terminal", "run_terminal_cmd", "runTerminalCmd", "shell_exec"])
+def test_command_tools_with_rm_or_cat_inside_a_word_are_audited_as_commands(tool_name):
+    # "terminal" contains "rm"; it must still be audited as a command tool,
+    # not waved through as a delete tool without a path.
+    engine = SandboxGuardEngine(SandboxPolicy(enforce_circuit_breaker=False))
+    verdict = engine.intercept_tool_call(tool_name, {"command": "sudo cat /etc/shadow"})
+    assert verdict.operation == "EXECUTE_COMMAND"
+    assert verdict.is_allowed is False
+    assert any(v.category == "FORBIDDEN_BINARY_EXECUTION" for v in verdict.violations)
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "operation"),
+    [
+        ("rm", "FILE_DELETE"),
+        ("fs_rm", "FILE_DELETE"),
+        ("cat", "FILE_READ"),
+        ("catFile", "FILE_READ"),
+        ("send_notification", "INSPECT"),
+        ("format_document", "INSPECT"),
+    ],
+)
+def test_short_tool_keywords_match_whole_words_only(tool_name, operation):
+    engine = SandboxGuardEngine(SandboxPolicy())
+    verdict = engine.intercept_tool_call(tool_name, {"message": "hello"})
+    assert verdict.operation == operation

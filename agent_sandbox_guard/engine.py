@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -20,6 +21,26 @@ from agent_sandbox_guard.types import (
     ToolCallVerdict,
     ViolationSeverity,
 )
+
+
+def _tool_matches(
+    tool_name: str,
+    substrings: Sequence[str] = (),
+    words: Sequence[str] = (),
+) -> bool:
+    """Classify a tool name by keyword.
+
+    Distinctive keywords match anywhere in the lowercased name. Short
+    keywords such as ``rm`` or ``cat`` only match as a whole word of the
+    name (split on separators and camelCase), so ``run_terminal_cmd`` is
+    not mistaken for a delete tool and ``send_notification`` for a read tool.
+    """
+    lowered = tool_name.lower()
+    if any(keyword in lowered for keyword in substrings):
+        return True
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", tool_name).lower()
+    name_words = set(re.split(r"[^a-z0-9]+", spaced))
+    return any(word in name_words for word in words)
 
 
 class CircuitBreakerTrippedError(Exception):
@@ -88,14 +109,13 @@ class SandboxGuardEngine:
                 reason=cb_violation.message,
             )
 
-        tool_lower = tool_name.lower()
         all_violations: List[SecurityViolation] = []
         target = "unknown"
         operation = "INSPECT"
         sanitized_args = arguments.copy()
 
         # 1. File Read Tools
-        if any(keyword in tool_lower for keyword in ("read_file", "view_file", "cat", "open_file")):
+        if _tool_matches(tool_name, ("read_file", "view_file", "open_file"), words=("cat",)):
             operation = "FILE_READ"
             target = str(arguments.get("path") or arguments.get("file_path") or arguments.get("file") or "")
             if target:
@@ -105,7 +125,7 @@ class SandboxGuardEngine:
                     sanitized_args["canonical_path"] = canonical
 
         # 2. File Write / Create / Edit Tools
-        elif any(keyword in tool_lower for keyword in ("write_file", "create_file", "edit_file", "save_file")):
+        elif _tool_matches(tool_name, ("write_file", "create_file", "edit_file", "save_file")):
             operation = "FILE_WRITE"
             target = str(arguments.get("path") or arguments.get("file_path") or arguments.get("file") or "")
             if target:
@@ -115,7 +135,7 @@ class SandboxGuardEngine:
                     sanitized_args["canonical_path"] = canonical
 
         # 3. File Delete Tools
-        elif any(keyword in tool_lower for keyword in ("delete_file", "remove_file", "unlink", "rm")):
+        elif _tool_matches(tool_name, ("delete_file", "remove_file", "unlink"), words=("rm",)):
             operation = "FILE_DELETE"
             target = str(arguments.get("path") or arguments.get("file_path") or arguments.get("file") or "")
             if target:
@@ -125,7 +145,7 @@ class SandboxGuardEngine:
                     sanitized_args["canonical_path"] = canonical
 
         # 4. Command / Subprocess Execution Tools
-        elif any(keyword in tool_lower for keyword in ("bash", "exec", "shell", "run_command", "terminal", "cmd")):
+        elif _tool_matches(tool_name, ("bash", "exec", "shell", "run_command", "terminal", "cmd")):
             operation = "EXECUTE_COMMAND"
             command = arguments.get("command") or arguments.get("CommandLine") or arguments.get("cmd") or ""
             target = str(command)
@@ -135,7 +155,7 @@ class SandboxGuardEngine:
                 sanitized_args["argv"] = tokens
 
         # 5. Network / HTTP Request Tools
-        elif any(keyword in tool_lower for keyword in ("http", "curl", "fetch", "web_request", "get_url", "post_url")):
+        elif _tool_matches(tool_name, ("http", "curl", "fetch", "web_request", "get_url", "post_url")):
             operation = "NETWORK_REQUEST"
             url_target = str(arguments.get("url") or arguments.get("target") or arguments.get("endpoint") or "")
             target = url_target
