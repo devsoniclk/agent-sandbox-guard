@@ -209,3 +209,26 @@ def test_host_that_idna_cannot_encode_is_still_judged():
     is_safe, violations = NetworkEgressEnforcer.validate_destination("http://" + "\u00fc" * 70 + ".com/", policy)
     assert is_safe is False
     assert violations[0].category == "DOMAIN_NOT_WHITELISTED"
+
+
+@pytest.mark.parametrize(
+    "target, category",
+    [
+        ("http://%31%36%39.254.169.254/latest/meta-data", "CLOUD_METADATA_SSRF_ATTEMPT"),
+        ("http://metadata.google.%69nternal/computeMetadata/v1/", "CLOUD_METADATA_SSRF_ATTEMPT"),
+        ("http://%31%32%37.0.0.1:8080/admin", "INTERNAL_NETWORK_SSRF_DEFENSE"),
+        ("http://%6c%6f%63%61%6c%68%6f%73%74/", "INTERNAL_NETWORK_SSRF_DEFENSE"),
+    ],
+)
+def test_percent_encoded_hosts_are_judged_decoded(target, category):
+    # curl and WHATWG URL parsers decode percent escapes in the host before
+    # they connect, so the escapes must not hide the host from the checks.
+    policy = SandboxPolicy(allow_network=True)
+    is_safe, violations = NetworkEgressEnforcer.validate_destination(target, policy)
+    assert is_safe is False
+    assert violations[0].category == category
+
+
+def test_percent_encoded_allowed_host_still_passes():
+    policy = SandboxPolicy(allow_network=True, allowed_domains=["example.com"])
+    assert NetworkEgressEnforcer.validate_destination("https://%65xample.com/", policy) == (True, [])
