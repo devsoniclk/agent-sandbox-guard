@@ -236,3 +236,33 @@ def test_commands_around_or_inside_arithmetic_are_still_checked(cmd):
     is_safe, tokens, violations = SubprocessInterceptor.audit_command(cmd, policy)
     assert is_safe is False
     assert any(v.target == "sudo" for v in violations)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "for f in a b; do ls $f; done",
+        "select x in a b; do echo $x; done",
+        "case $1 in a) ls;; esac",
+    ],
+)
+def test_loop_and_case_words_are_not_commands_under_a_whitelist(cmd):
+    policy = SandboxPolicy(allowed_commands=["echo", "ls"])
+    is_safe, tokens, violations = SubprocessInterceptor.audit_command(cmd, policy)
+    assert is_safe is True, [v.target for v in violations]
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "for i in $(sudo id); do ls; done",
+        "for i do sudo id; done",  # bash runs a body opened without ";"
+        "for i in a; do sudo id; done",
+        "case x in a) sudo id;; esac",
+    ],
+)
+def test_commands_in_loops_and_cases_are_still_checked(cmd):
+    policy = SandboxPolicy(allowed_commands=["echo", "ls"])
+    is_safe, tokens, violations = SubprocessInterceptor.audit_command(cmd, policy)
+    assert is_safe is False
+    assert any(v.target == "sudo" for v in violations)
