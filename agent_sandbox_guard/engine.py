@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from collections.abc import Mapping
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from agent_sandbox_guard.audit_ledger import AuditLedger
@@ -123,7 +124,7 @@ class SandboxGuardEngine:
         all_violations: List[SecurityViolation] = []
         target = "unknown"
         operation = "INSPECT"
-        sanitized_args = arguments.copy()
+        sanitized_args = dict(arguments) if isinstance(arguments, Mapping) else {}
 
         # 1-3. File Read / Write / Delete Tools
         file_operation: Optional[Tuple[str, PathAccessMode]] = None
@@ -134,7 +135,22 @@ class SandboxGuardEngine:
         elif _tool_matches(tool_name, ("delete_file", "remove_file", "unlink"), words=("rm",)):
             file_operation = ("FILE_DELETE", PathAccessMode.DELETE)
 
-        if file_operation is not None:
+        if not isinstance(arguments, Mapping):
+            # A JSON array, string or null decoded from the agent: there are
+            # no named arguments to check, so the call cannot be approved.
+            all_violations.append(
+                SecurityViolation(
+                    category="MALFORMED_ARGUMENTS",
+                    severity=ViolationSeverity.HIGH,
+                    message=(
+                        f"Arguments of tool '{tool_name}' must be an object of named values, "
+                        f"not {type(arguments).__name__}; refusing to approve it unchecked"
+                    ),
+                    target=tool_name,
+                )
+            )
+
+        elif file_operation is not None:
             operation, mode = file_operation
             # Check every path the call carries: the tool may read any of them.
             paths = [str(arguments[key]) for key in PATH_ARGUMENT_KEYS if arguments.get(key)]
