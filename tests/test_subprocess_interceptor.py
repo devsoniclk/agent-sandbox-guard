@@ -107,6 +107,28 @@ def test_sanitize_environment_ignores_name_case(name):
 
 
 @pytest.mark.parametrize(
+    "name",
+    ["TOKEN", "PASSWORD", "SECRET", "APIKEY", "PGPASSWORD", "NPMTOKEN", "CLIENTSECRET", "AWSACCESSKEY"],
+)
+def test_sanitize_environment_catches_names_without_a_separator(name):
+    # PGPASSWORD (read by psql), a bare TOKEN or an APIKEY carry a credential
+    # as surely as GITHUB_TOKEN does, though no underscore precedes the word.
+    env = {"PATH": "/usr/bin", name: "secret"}
+    assert SubprocessInterceptor.sanitize_environment(env, SandboxPolicy()) == {"PATH": "/usr/bin"}
+
+
+def test_sanitize_environment_keeps_names_that_only_contain_a_credential_word():
+    env = {
+        "PATH": "/usr/bin",
+        "HOTKEY": "F12",
+        "GIT_ASKPASS": "/usr/bin/askpass",
+        "PASSWORD_STORE_DIR": "/home/dev/.password-store",
+        "TIKTOKEN_CACHE_DIR": "/tmp/tiktoken",
+    }
+    assert SubprocessInterceptor.sanitize_environment(env, SandboxPolicy()) == env
+
+
+@pytest.mark.parametrize(
     "cmd",
     [
         "ls; sudo cat /etc/shadow",
