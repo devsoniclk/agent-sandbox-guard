@@ -54,6 +54,11 @@ PATH_ARGUMENT_KEYS: Tuple[str, ...] = (
     "target_file",
 )
 
+# Argument names for the command a shell tool runs and the destination of
+# a network tool.
+COMMAND_ARGUMENT_KEYS: Tuple[str, ...] = ("command", "CommandLine", "cmd")
+URL_ARGUMENT_KEYS: Tuple[str, ...] = ("url", "target", "endpoint")
+
 
 def _argument_strings(value: Any) -> Optional[List[str]]:
     """Return the strings a target argument holds: the string itself, or
@@ -207,12 +212,10 @@ class SandboxGuardEngine:
         # 4. Command / Subprocess Execution Tools
         elif _tool_matches(tool_name, ("bash", "exec", "shell", "run_command", "terminal", "cmd")):
             operation = "EXECUTE_COMMAND"
-            command_key = next((k for k in ("command", "CommandLine", "cmd") if arguments.get(k)), None)
-            command = arguments[command_key] if command_key else ""
-            target = str(command)
-            if command_key and _argument_strings(command) is None:
-                all_violations.append(_malformed_argument(tool_name, command_key, command))
-            elif not command:
+            # Check every command the call carries: the tool may run any of them.
+            command_keys = [k for k in COMMAND_ARGUMENT_KEYS if arguments.get(k)]
+            target = str(arguments[command_keys[0]]) if command_keys else ""
+            if not command_keys:
                 all_violations.append(
                     SecurityViolation(
                         category="MISSING_TARGET_ARGUMENT",
@@ -224,20 +227,30 @@ class SandboxGuardEngine:
                         target=tool_name,
                     )
                 )
-            else:
+            for key in command_keys:
+                command = arguments[key]
+                if _argument_strings(command) is None:
+                    all_violations.append(_malformed_argument(tool_name, key, command))
+                    continue
                 is_safe, tokens, violations = SubprocessInterceptor.audit_command(command, self.policy)
                 all_violations.extend(violations)
-                sanitized_args["argv"] = tokens
+                if key == command_keys[0]:
+                    sanitized_args["argv"] = tokens
 
         # 5. Network / HTTP Request Tools
         elif _tool_matches(tool_name, ("http", "curl", "fetch", "web_request", "get_url", "post_url")):
             operation = "NETWORK_REQUEST"
-            url_key = next((k for k in ("url", "target", "endpoint") if arguments.get(k)), None)
-            urls = _argument_strings(arguments[url_key]) if url_key else []
-            target = urls[0] if urls else (str(arguments[url_key]) if url_key else "")
-            if urls is None:
-                all_violations.append(_malformed_argument(tool_name, url_key, arguments[url_key]))
-            elif not urls:
+            # Check every destination the call carries, as for paths above.
+            url_keys = [k for k in URL_ARGUMENT_KEYS if arguments.get(k)]
+            urls: List[str] = []
+            for key in url_keys:
+                values = _argument_strings(arguments[key])
+                if values is None:
+                    all_violations.append(_malformed_argument(tool_name, key, arguments[key]))
+                else:
+                    urls.extend(values)
+            target = urls[0] if urls else (str(arguments[url_keys[0]]) if url_keys else "")
+            if not url_keys:
                 all_violations.append(
                     SecurityViolation(
                         category="MISSING_TARGET_ARGUMENT",
@@ -249,7 +262,7 @@ class SandboxGuardEngine:
                         target=tool_name,
                     )
                 )
-            for url in urls or []:
+            for url in urls:
                 is_safe, violations = NetworkEgressEnforcer.validate_destination(url, self.policy)
                 all_violations.extend(violations)
 

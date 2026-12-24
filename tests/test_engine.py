@@ -243,3 +243,29 @@ def test_command_given_as_an_argv_list_is_still_audited():
     assert engine.intercept_tool_call("bash", {"command": ["ls", "-l"]}).is_allowed is True
     verdict = engine.intercept_tool_call("bash", {"command": ["sudo", "id"]})
     assert verdict.is_allowed is False
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "arguments"),
+    [
+        ("bash", {"command": "ls", "cmd": "sudo id"}),
+        ("run_command", {"CommandLine": "ls", "cmd": ["sudo", "id"]}),
+        ("fetch_url", {"url": "https://example.com/", "endpoint": "http://169.254.169.254/latest"}),
+        ("http_request", {"url": "https://example.com/", "target": ["http://127.0.0.1:8080/admin"]}),
+        ("bash", {"command": "ls", "cmd": {"script": "sudo id"}}),
+    ],
+)
+def test_command_and_network_tools_check_every_known_argument(tool_name, arguments):
+    # Only the first known key was checked, so a harmless value under it
+    # approved a call whose other key the tool might read.
+    policy = SandboxPolicy(allow_network=True, allowed_domains=["example.com"], enforce_circuit_breaker=False)
+    verdict = SandboxGuardEngine(policy).intercept_tool_call(tool_name, arguments)
+    assert verdict.is_allowed is False
+
+
+def test_first_command_argument_still_gives_the_target_and_argv():
+    engine = SandboxGuardEngine(SandboxPolicy(enforce_circuit_breaker=False))
+    verdict = engine.intercept_tool_call("bash", {"command": "ls -l", "cmd": "pwd"})
+    assert verdict.is_allowed is True
+    assert verdict.target == "ls -l"
+    assert verdict.sanitized_args["argv"] == ["ls", "-l"]
