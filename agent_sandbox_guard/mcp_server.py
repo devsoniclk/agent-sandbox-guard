@@ -10,10 +10,70 @@ from agent_sandbox_guard.network_egress import NetworkEgressEnforcer
 from agent_sandbox_guard.output_sanitizer import OutputSanitizer
 from agent_sandbox_guard.path_jailer import PathJailer
 from agent_sandbox_guard.subprocess_interceptor import SubprocessInterceptor
-from agent_sandbox_guard.types import PathAccessMode, SandboxPolicy
+from agent_sandbox_guard.types import (
+    PathAccessMode,
+    SandboxPolicy,
+    SecurityViolation,
+    ViolationSeverity,
+)
 
 # Global engine instance
 _ENGINE = SandboxGuardEngine()
+
+
+_PATH_MODES = {
+    "read": PathAccessMode.READ,
+    "write": PathAccessMode.WRITE,
+    "delete": PathAccessMode.DELETE,
+}
+
+
+def validate_path(path: str, mode: str = "read", allowed_roots_json: str = "[]") -> str:
+    """Body of the sandbox_validate_path tool: judge path against the roots.
+
+    An unknown mode, or roots that are not a JSON list of strings, are
+    refused rather than guessed: a JSON string such as "/srv/app" would
+    be read one character at a time, making "/" a root.
+    """
+    access_mode = _PATH_MODES.get(str(mode).lower())
+    try:
+        roots = json.loads(allowed_roots_json)
+    except (TypeError, ValueError):
+        roots = None
+    problem = None
+    if access_mode is None:
+        problem = f"Unknown mode '{mode}'; use one of: {', '.join(_PATH_MODES)}"
+    elif not isinstance(roots, list) or not all(isinstance(root, str) for root in roots):
+        problem = "allowed_roots_json must be a JSON list of directory paths, such as [\"/srv/app\"]"
+    if problem is not None:
+        violation = SecurityViolation(
+            category="MALFORMED_ARGUMENTS",
+            severity=ViolationSeverity.HIGH,
+            message=problem,
+            target=path,
+        )
+        return json.dumps(
+            {"path": path, "canonical_path": None, "is_safe": False, "violations": [violation.to_dict()]},
+            indent=2,
+        )
+
+    policy = SandboxPolicy()
+    if roots:
+        if access_mode == PathAccessMode.READ:
+            policy.allowed_read_roots = roots
+        else:
+            policy.allowed_write_roots = roots
+
+    is_safe, canonical, violations = PathJailer.validate_access(path, access_mode, policy)
+    return json.dumps(
+        {
+            "path": path,
+            "canonical_path": canonical,
+            "is_safe": is_safe,
+            "violations": [v.to_dict() for v in violations],
+        },
+        indent=2,
+    )
 
 
 def create_mcp_server() -> Any:
@@ -49,33 +109,7 @@ def create_mcp_server() -> Any:
         allowed_roots_json: str = "[]",
     ) -> str:
         """Validate whether a file operation target is within allowed directory jail boundaries."""
-        try:
-            roots = json.loads(allowed_roots_json)
-        except Exception:
-            roots = []
-
-        policy = SandboxPolicy()
-        if roots:
-            if mode.lower() == "read":
-                policy.allowed_read_roots = roots
-            else:
-                policy.allowed_write_roots = roots
-
-        access_mode = (
-            PathAccessMode.READ
-            if mode.lower() == "read"
-            else (PathAccessMode.WRITE if mode.lower() == "write" else PathAccessMode.DELETE)
-        )
-        is_safe, canonical, violations = PathJailer.validate_access(path, access_mode, policy)
-        return json.dumps(
-            {
-                "path": path,
-                "canonical_path": canonical,
-                "is_safe": is_safe,
-                "violations": [v.to_dict() for v in violations],
-            },
-            indent=2,
-        )
+        return validate_path(path, mode, allowed_roots_json)
 
     @mcp.tool()
     def sandbox_audit_command(command: str) -> str:
