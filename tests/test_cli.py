@@ -83,3 +83,32 @@ def test_cli_scan_vulnerable(capsys):
         captured = capsys.readouterr().out
         data = json.loads(captured)
         assert len(data["findings"]) >= 1
+
+
+def _write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def test_cli_scan_includes_github_workflows_and_paths_named_like_skipped_dirs(capsys):
+    # ".github" is not ".git", and a project kept under ~/venvs/ is not a
+    # virtualenv: both must be scanned.
+    with tempfile.TemporaryDirectory() as tmpdir:
+        project = os.path.join(tmpdir, "venvs", "agent")
+        _write(os.path.join(project, ".github", "workflows", "ci.yml"), "env: AWS_SECRET_ACCESS_KEY\n")
+        _write(os.path.join(project, "run.py"), "import os\nos.system(cmd)\n")
+        ret = main(["scan", project, "--json"])
+        assert ret == 1
+        data = json.loads(capsys.readouterr().out)
+        assert {os.path.basename(f["file"]) for f in data["findings"]} == {"ci.yml", "run.py"}
+
+
+def test_cli_scan_still_skips_vendored_directories(capsys):
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for skipped in (".git", "venv", ".venv", "__pycache__"):
+            _write(os.path.join(tmpdir, skipped, "lib", "x.py"), "os.system(cmd)\n")
+        _write(os.path.join(tmpdir, "app.py"), "print('safe')\n")
+        ret = main(["scan", tmpdir, "--json"])
+        assert ret == 0
+        assert json.loads(capsys.readouterr().out)["findings"] == []

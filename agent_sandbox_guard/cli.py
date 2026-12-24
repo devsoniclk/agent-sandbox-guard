@@ -172,9 +172,12 @@ def handle_scan(args: argparse.Namespace) -> int:
     if os.path.isfile(target):
         files_to_scan.append(target)
     elif os.path.isdir(target):
-        for root, _, files in os.walk(target):
-            if any(part in root for part in (".git", "__pycache__", "venv", ".pytest_cache")):
-                continue
+        skipped_dirs = {".git", "__pycache__", "venv", ".venv", ".pytest_cache"}
+        for root, dirs, files in os.walk(target):
+            # Prune by directory name below the target. Matching substrings of
+            # the whole path skipped ".github" and every file of a project
+            # kept under a path such as ~/venvs/ or ~/dev.git/.
+            dirs[:] = [d for d in dirs if d not in skipped_dirs]
             for file in files:
                 if file.endswith((".py", ".sh", ".js", ".ts", ".json", ".yaml", ".yml")):
                     files_to_scan.append(os.path.join(root, file))
