@@ -441,3 +441,19 @@ def test_commands_written_with_ansi_c_or_locale_quoting_are_checked(cmd):
 def test_ansi_c_quoted_arguments_pass_a_whitelist(cmd):
     policy = SandboxPolicy(allowed_commands=["echo"])
     assert SubprocessInterceptor.audit_command(cmd, policy)[0] is True
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    ["timeout .5 sudo id", "timeout 1e3 sudo id", "timeout 0x10 sudo id", "timeout inf sudo id", "timeout -s KILL 2.5m sudo id"],
+)
+def test_command_after_a_timeout_duration_in_any_spelling_is_checked(cmd):
+    is_safe, _, violations = SubprocessInterceptor.audit_command(cmd, SandboxPolicy())
+    assert is_safe is False
+    assert any(v.category == "FORBIDDEN_BINARY_EXECUTION" for v in violations)
+
+
+@pytest.mark.parametrize("cmd", ["timeout .5 ls", "timeout -- 10 ls", "timeout 1e3 ls -la"])
+def test_timeout_duration_is_not_a_command_under_a_whitelist(cmd):
+    policy = SandboxPolicy(allowed_commands=["timeout", "ls"])
+    assert SubprocessInterceptor.audit_command(cmd, policy)[0] is True

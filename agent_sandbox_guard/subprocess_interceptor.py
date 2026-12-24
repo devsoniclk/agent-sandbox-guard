@@ -404,6 +404,9 @@ def _resolve_executables(argv: List[str]) -> List[Tuple[str, List[str]]]:
             if executable in _COMMAND_WRAPPERS:
                 value_options = _COMMAND_WRAPPERS[executable]
                 split_argv: Optional[List[str]] = None
+                # timeout's first operand is its duration in any spelling
+                # strtod reads (".5", "1e3", "0x10", "inf"), not the command.
+                takes_duration = executable == "timeout"
                 while i < len(current):
                     word = current[i]
                     if executable == "env":
@@ -412,7 +415,12 @@ def _resolve_executables(argv: List[str]) -> List[Tuple[str, List[str]]]:
                             break
                     if word in value_options:
                         i += 2
-                    elif word.startswith("-") or _ASSIGNMENT_RE.match(word) or _NUMBER_RE.match(word):
+                    elif word.startswith("-") or _ASSIGNMENT_RE.match(word):
+                        i += 1
+                    elif takes_duration:
+                        takes_duration = False
+                        i += 1
+                    elif _NUMBER_RE.match(word):
                         i += 1
                     else:
                         break
