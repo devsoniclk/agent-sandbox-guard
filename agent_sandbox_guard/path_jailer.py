@@ -31,20 +31,28 @@ class PathJailer:
     """Enforces strict path canonicalization and directory jail boundaries."""
 
     @staticmethod
-    def canonicalize(raw_path: str) -> str:
-        """Fully resolve symlinks, relative segments, environment variables, and home directory."""
+    def canonicalize(raw_path: str, expand_vars: bool = True) -> str:
+        """Fully resolve symlinks, relative segments, environment variables, and home directory.
+
+        Pass expand_vars=False for a path a tool will open: file APIs take
+        "$NAME" literally, so expanding it would judge another path.
+        """
         if not raw_path or "\x00" in raw_path:
             raise ValueError("Invalid path containing null bytes or empty string")
 
         # Resolve on every call: the filesystem can change between checks
         # (a file replaced by a symlink), so a cached answer can be stale.
-        expanded = os.path.expanduser(os.path.expandvars(raw_path))
-        return os.path.realpath(expanded)
+        expanded = os.path.expandvars(raw_path) if expand_vars else raw_path
+        return os.path.realpath(os.path.expanduser(expanded))
 
     @staticmethod
     def is_contained_in_root(target_path: str, root_path: str) -> bool:
-        """Check if target_path is equal to or strictly a child of root_path."""
-        target_canonical = PathJailer.canonicalize(target_path)
+        """Check if target_path is equal to or strictly a child of root_path.
+
+        Environment variables are expanded in root_path, which comes from
+        the policy, but not in target_path, which a tool opens as written.
+        """
+        target_canonical = PathJailer.canonicalize(target_path, expand_vars=False)
         root_canonical = PathJailer.canonicalize(root_path)
 
         # Exact match or child
@@ -117,7 +125,7 @@ class PathJailer:
     ) -> Tuple[bool, Optional[str], List[SecurityViolation]]:
         """Validate whether a file operation mode is permitted by policy."""
         try:
-            canonical_path = cls.canonicalize(raw_path)
+            canonical_path = cls.canonicalize(raw_path, expand_vars=False)
         except Exception as e:
             return (
                 False,

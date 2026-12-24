@@ -131,3 +131,35 @@ def test_dotenv_variants_are_credential_files(name):
 def test_dotenv_templates_and_lookalikes_are_not_credential_files(name):
     policy = SandboxPolicy()
     assert PathJailer.check_forbidden_paths(f"/tmp/workspace/{name}", policy) == []
+
+
+def test_target_path_does_not_expand_environment_variables(tmp_path, monkeypatch):
+    # A file tool opens "$INNER/../../outside/data.txt" literally: through a
+    # directory named "$INNER" in the working directory, so it reaches
+    # outside the workspace. Expanding $INNER judged a path inside it.
+    work = tmp_path / "work"
+    (work / "a" / "b").mkdir(parents=True)
+    (work / "$INNER").mkdir()
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / "data.txt").write_text("secret")
+    monkeypatch.setenv("INNER", str(work / "a" / "b"))
+    monkeypatch.chdir(work)
+    policy = SandboxPolicy(allowed_read_roots=[str(work)])
+
+    target = "$INNER/../../outside/data.txt"
+    is_safe, canonical, violations = PathJailer.validate_access(
+        target, PathAccessMode.READ, policy
+    )
+    assert canonical == os.path.realpath(target)
+    assert is_safe is False
+    assert violations[0].category == "SANDBOX_ESCAPE_ATTEMPT"
+    assert PathJailer.is_contained_in_root(str(work / "$INNER"), str(work / "a")) is False
+
+
+def test_policy_roots_still_expand_environment_variables(tmp_path, monkeypatch):
+    monkeypatch.setenv("WORKSPACE", str(tmp_path))
+    policy = SandboxPolicy(allowed_read_roots=["$WORKSPACE"])
+    is_safe, _, _ = PathJailer.validate_access(
+        str(tmp_path / "notes.txt"), PathAccessMode.READ, policy
+    )
+    assert is_safe is True
