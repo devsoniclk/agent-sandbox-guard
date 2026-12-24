@@ -55,6 +55,29 @@ PATH_ARGUMENT_KEYS: Tuple[str, ...] = (
 )
 
 
+def _argument_strings(value: Any) -> Optional[List[str]]:
+    """Return the strings a target argument holds: the string itself, or
+    each item of a list of strings. None for any other value, which the
+    guard cannot check (str() of a list is no path a tool would open)."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple)) and value and all(isinstance(item, str) for item in value):
+        return list(value)
+    return None
+
+
+def _malformed_argument(tool_name: str, key: str, value: Any) -> SecurityViolation:
+    return SecurityViolation(
+        category="MALFORMED_ARGUMENTS",
+        severity=ViolationSeverity.HIGH,
+        message=(
+            f"Argument '{key}' of tool '{tool_name}' is a {type(value).__name__}, not a string "
+            "or a list of strings; refusing to approve it unchecked"
+        ),
+        target=tool_name,
+    )
+
+
 class CircuitBreakerTrippedError(Exception):
     """Raised when the sandbox circuit breaker halts execution due to critical violations."""
 
@@ -153,9 +176,17 @@ class SandboxGuardEngine:
         elif file_operation is not None:
             operation, mode = file_operation
             # Check every path the call carries: the tool may read any of them.
-            paths = [str(arguments[key]) for key in PATH_ARGUMENT_KEYS if arguments.get(key)]
+            paths: List[str] = []
+            for key in PATH_ARGUMENT_KEYS:
+                if not arguments.get(key):
+                    continue
+                values = _argument_strings(arguments[key])
+                if values is None:
+                    all_violations.append(_malformed_argument(tool_name, key, arguments[key]))
+                else:
+                    paths.extend(values)
             target = paths[0] if paths else ""
-            if not paths:
+            if not paths and not all_violations:
                 all_violations.append(
                     SecurityViolation(
                         category="MISSING_TARGET_ARGUMENT",
@@ -176,9 +207,12 @@ class SandboxGuardEngine:
         # 4. Command / Subprocess Execution Tools
         elif _tool_matches(tool_name, ("bash", "exec", "shell", "run_command", "terminal", "cmd")):
             operation = "EXECUTE_COMMAND"
-            command = arguments.get("command") or arguments.get("CommandLine") or arguments.get("cmd") or ""
+            command_key = next((k for k in ("command", "CommandLine", "cmd") if arguments.get(k)), None)
+            command = arguments[command_key] if command_key else ""
             target = str(command)
-            if not command:
+            if command_key and _argument_strings(command) is None:
+                all_violations.append(_malformed_argument(tool_name, command_key, command))
+            elif not command:
                 all_violations.append(
                     SecurityViolation(
                         category="MISSING_TARGET_ARGUMENT",
@@ -198,9 +232,12 @@ class SandboxGuardEngine:
         # 5. Network / HTTP Request Tools
         elif _tool_matches(tool_name, ("http", "curl", "fetch", "web_request", "get_url", "post_url")):
             operation = "NETWORK_REQUEST"
-            url_target = str(arguments.get("url") or arguments.get("target") or arguments.get("endpoint") or "")
-            target = url_target
-            if not url_target:
+            url_key = next((k for k in ("url", "target", "endpoint") if arguments.get(k)), None)
+            urls = _argument_strings(arguments[url_key]) if url_key else []
+            target = urls[0] if urls else (str(arguments[url_key]) if url_key else "")
+            if urls is None:
+                all_violations.append(_malformed_argument(tool_name, url_key, arguments[url_key]))
+            elif not urls:
                 all_violations.append(
                     SecurityViolation(
                         category="MISSING_TARGET_ARGUMENT",
@@ -212,8 +249,8 @@ class SandboxGuardEngine:
                         target=tool_name,
                     )
                 )
-            else:
-                is_safe, violations = NetworkEgressEnforcer.validate_destination(url_target, self.policy)
+            for url in urls or []:
+                is_safe, violations = NetworkEgressEnforcer.validate_destination(url, self.policy)
                 all_violations.extend(violations)
 
         # Update circuit breaker
