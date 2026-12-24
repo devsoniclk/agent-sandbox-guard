@@ -136,9 +136,18 @@ class NetworkEgressEnforcer:
             )
             return False, violations
 
+        # Read allowlist entries the way the host was read, so "Example.COM."
+        # or "::ffff:127.0.0.1" names the same host as its canonical spelling.
+        # An entry that is blank once normalized names no host and is skipped.
+        allowed_hosts = [
+            host
+            for host in (_normalize_host(allowed).lstrip(".") for allowed in policy.allowed_domains)
+            if host
+        ]
+
         # 3. Private IP access check (unless localhost explicitly allowed)
         if cls.is_private_ip(hostname_lower):
-            if "localhost" not in policy.allowed_domains and "127.0.0.1" not in policy.allowed_domains:
+            if "localhost" not in allowed_hosts and "127.0.0.1" not in allowed_hosts:
                 violations.append(
                     SecurityViolation(
                         category="INTERNAL_NETWORK_SSRF_DEFENSE",
@@ -151,8 +160,7 @@ class NetworkEgressEnforcer:
         # 4. Domain allowlist check
         if policy.allowed_domains:
             matched = False
-            for allowed in policy.allowed_domains:
-                allowed_clean = allowed.lower().lstrip(".")
+            for allowed_clean in allowed_hosts:
                 if hostname_lower == allowed_clean or hostname_lower.endswith(f".{allowed_clean}"):
                     matched = True
                     break
