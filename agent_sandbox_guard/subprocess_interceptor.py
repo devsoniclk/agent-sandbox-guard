@@ -16,8 +16,12 @@ from agent_sandbox_guard.types import (
 
 # Words that may precede the real command in a shell line without being it.
 _SHELL_PREFIX_WORDS = frozenset(
-    {"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "time"}
+    {"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "time", "esac"}
 )
+
+# Keywords whose words up to the next separator are names and values, not
+# a command: "for i in a b", "select x in a b", "case $x in a".
+_NON_COMMAND_KEYWORDS = frozenset({"for", "select", "case"})
 
 # Commands that run another command given as their arguments, mapped to
 # their options that take a separate value.
@@ -236,6 +240,14 @@ def _resolve_executables(argv: List[str]) -> List[Tuple[str, List[str]]]:
     while pending:
         current = pending.popleft()
         i = _skip_command_prefix(current, 0)
+        if i < len(current) and current[i] in _NON_COMMAND_KEYWORDS:
+            # Substitutions in these words were split out as commands of
+            # their own. A body opened on the same line without a ";", as
+            # in "for i do sudo id", is a command again.
+            body = [j for j in range(i + 1, len(current)) if current[j] in ("do", "{")]
+            if body:
+                pending.append(current[body[0] + 1 :])
+            continue
         while i < len(current):
             executable = os.path.basename(current[i]).lower()
             found.append((executable, current[i:]))
