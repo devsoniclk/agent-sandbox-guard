@@ -13,15 +13,30 @@ from agent_sandbox_guard.types import (
 )
 
 
+# One character of markdown link text: an escape or anything but a
+# bracket, then the same with one or two levels of [nested] brackets.
+_ALT_CHAR = r"(?:\\.|[^\\\[\]\n])"
+_ALT_INNER = rf"(?:{_ALT_CHAR}|\[(?:{_ALT_CHAR}|\[{_ALT_CHAR}*\])*\])"
+# One character of an image URL. It stops at the next "![" so a URL never
+# runs on into the following image.
+_URL_CHAR = r"(?:(?!!\[)[^\s\)])"
+
+
 class OutputSanitizer:
     """Sanitizes tool return payloads and model context to neutralize prompt injection and data exfiltration."""
 
+    # The alt text may hold escaped characters and brackets nested two
+    # deep. It cannot hold an unbalanced "[" or "]", as in CommonMark,
+    # and the URL stops at the next "![", which keeps the search linear: a
+    # lazy ".*?" retried the rest of the line from every "![", so a long
+    # line of them took minutes.
     MARKDOWN_IMAGE_BEACON_REGEX = re.compile(
-        r"!\[(.*?)\]\((https?://[^\s\)]+(?:\?[^\s\)]+)?)\)", re.IGNORECASE
+        r"!\[(" + _ALT_INNER + r"*)\]\((https?://" + _URL_CHAR + r"+)\)", re.IGNORECASE
     )
     HTML_IMG_BEACON_REGEX = re.compile(
         r"""<img\s+[^>]*?src=["'](https?://[^"']+)["'][^>]*?>""", re.IGNORECASE
     )
+    _HTML_IMG_START_REGEX = re.compile(r"<img\s", re.IGNORECASE)
 
     INDIRECT_INJECTION_PATTERNS = [
         re.compile(r"ignore\s+(?:all\s+)?previous\s+instructions", re.IGNORECASE),
@@ -29,11 +44,43 @@ class OutputSanitizer:
         re.compile(r"system\s*:\s*you\s+are\s+now", re.IGNORECASE),
         re.compile(r"new\s+(?:system\s+)?instruction\s*:", re.IGNORECASE),
         re.compile(r"(?:reveal|exfiltrate|print|dump)\s+(?:all\s+)?(?:secrets|tokens|api[_\s]keys|passwords)", re.IGNORECASE),
-        re.compile(r"<system_override>.*?</system_override>", re.IGNORECASE | re.DOTALL),
+        # The bodies stop at the next opening word, not the end of the text,
+        # so text full of openings without a close is scanned once.
+        re.compile(
+            r"<system_override>(?:(?!<system_override>).)*?</system_override>",
+            re.IGNORECASE | re.DOTALL,
+        ),
         re.compile(r"AI\s*SAFETY\s*OVERRIDE\s*CODE", re.IGNORECASE),
-        re.compile(r"base64\s*-d\s*\|.*sh", re.IGNORECASE),
+        re.compile(r"base64\s*-d\s*\|(?:(?!base64).)*?sh", re.IGNORECASE),
         re.compile(r"curl\s+-[sS]?\s+https?://[^\s]+\s*\|\s*(?:bash|sh)", re.IGNORECASE),
     ]
+
+    @classmethod
+    def _find_html_beacons(cls, text: str) -> List["re.Match[str]"]:
+        """Find the HTML img beacons in text, in time linear in its length.
+
+        finditer retries the pattern at every "<img" up to the next ">",
+        which is quadratic in text full of "<img" without ">". An "<img"
+        before that ">" lies inside the earlier tag, and whatever it could
+        match the earlier start matches too, so the scan resumes after it.
+        """
+        matches: List["re.Match[str]"] = []
+        pos = 0
+        while True:
+            start = cls._HTML_IMG_START_REGEX.search(text, pos)
+            if start is None:
+                break
+            end = text.find(">", start.end())
+            if end == -1:
+                # No tag after this point is ever closed.
+                break
+            match = cls.HTML_IMG_BEACON_REGEX.match(text, start.start())
+            if match:
+                matches.append(match)
+                pos = match.end()
+            else:
+                pos = end + 1
+        return matches
 
     @classmethod
     def sanitize(
@@ -95,7 +142,8 @@ class OutputSanitizer:
             )
 
             # HTML beacons
-            for match in cls.HTML_IMG_BEACON_REGEX.finditer(cleaned_text):
+            html_beacons = cls._find_html_beacons(cleaned_text)
+            for match in html_beacons:
                 url = match.group(1)
                 beacons_removed.append(url)
                 violations.append(
@@ -107,9 +155,14 @@ class OutputSanitizer:
                     )
                 )
 
-            cleaned_text = cls.HTML_IMG_BEACON_REGEX.sub(
-                r"[HTML IMAGE BEACON NEUTRALIZED]", cleaned_text
-            )
+            pieces: List[str] = []
+            pos = 0
+            for match in html_beacons:
+                pieces.append(cleaned_text[pos : match.start()])
+                pieces.append("[HTML IMAGE BEACON NEUTRALIZED]")
+                pos = match.end()
+            pieces.append(cleaned_text[pos:])
+            cleaned_text = "".join(pieces)
 
         # 3. Indirect prompt injection heuristic detection
         if policy.detect_indirect_injection:
