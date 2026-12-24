@@ -14,6 +14,19 @@ from agent_sandbox_guard.types import (
 )
 
 
+# Committed templates of a .env file, which hold no secrets.
+_DOTENV_TEMPLATE_SUFFIXES = frozenset({"example", "sample", "template", "dist"})
+
+
+def _is_dotenv_file(basename: str) -> bool:
+    """True for .env and its variants such as .env.local or .env.production."""
+    if basename == ".env":
+        return True
+    if not basename.startswith(".env."):
+        return False
+    return basename[len(".env.") :].lower() not in _DOTENV_TEMPLATE_SUFFIXES
+
+
 class PathJailer:
     """Enforces strict path canonicalization and directory jail boundaries."""
 
@@ -80,7 +93,8 @@ class PathJailer:
             "private.pem",
         }
         basename = os.path.basename(canonical_path)
-        if basename in sensitive_basenames and not any(
+        is_sensitive = basename in sensitive_basenames or _is_dotenv_file(basename)
+        if is_sensitive and not any(
             v.category == "FORBIDDEN_PATH_ACCESS" for v in violations
         ):
             violations.append(
