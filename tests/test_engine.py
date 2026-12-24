@@ -190,3 +190,14 @@ def test_tool_calls_without_a_checkable_target_are_refused(tool_name, arguments)
     verdict = engine.intercept_tool_call(tool_name, arguments)
     assert verdict.is_allowed is False
     assert [v.category for v in verdict.violations] == ["MISSING_TARGET_ARGUMENT"]
+
+
+@pytest.mark.parametrize("arguments", [["/etc/shadow"], "sudo id", None, 42])
+def test_tool_calls_whose_arguments_are_not_an_object_are_refused(arguments):
+    # The MCP tool passes whatever JSON the agent sent: an array, a string
+    # or null must give a verdict, not an AttributeError.
+    engine = SandboxGuardEngine(SandboxPolicy(enforce_circuit_breaker=False))
+    verdict = engine.intercept_tool_call("bash", arguments)
+    assert verdict.is_allowed is False
+    assert [v.category for v in verdict.violations] == ["MALFORMED_ARGUMENTS"]
+    assert engine.ledger.records[-1].is_allowed is False
