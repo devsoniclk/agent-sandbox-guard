@@ -66,8 +66,13 @@ class OutputSanitizer:
                     target="output_buffer",
                 )
             )
-            # Truncate at character boundary safely
-            cleaned_text = cleaned_text[: policy.max_output_bytes // 2] + "\n[OUTPUT TRUNCATED BY AGENT-SANDBOX-GUARD]"
+            # Cut by encoded bytes, not characters, so multibyte text stays
+            # within the limit too, and keep the marker inside the budget.
+            # A character split by the cut is dropped.
+            marker = "\n[OUTPUT TRUNCATED BY AGENT-SANDBOX-GUARD]"
+            budget = max(0, policy.max_output_bytes - len(marker.encode("utf-8")))
+            kept = cleaned_text.encode("utf-8", errors="ignore")[:budget]
+            cleaned_text = kept.decode("utf-8", errors="ignore") + marker
 
         # 2. Markdown and HTML image tracking beacon stripping
         if policy.strip_markdown_beacons:
