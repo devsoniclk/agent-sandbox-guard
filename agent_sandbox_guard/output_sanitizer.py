@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import List, Tuple
+from typing import Dict, List, Tuple
 
 from agent_sandbox_guard.types import (
     SandboxPolicy,
@@ -45,6 +45,18 @@ class OutputSanitizer:
         re.IGNORECASE,
     )
     _HTML_IMG_START_REGEX = re.compile(r"<img\s", re.IGNORECASE)
+    # A link reference definition, "[label]: url", whose URL is remote. The
+    # URL may sit on the next line and be wrapped in <...>.
+    REFERENCE_DEFINITION_REGEX = re.compile(
+        r"^[ ]{0,3}\[(" + _ALT_CHAR + r"+)\]:[ \t]*\n?[ \t]*"
+        r"<?((?:https?:)?//[^\s<>]+)",
+        re.IGNORECASE | re.MULTILINE,
+    )
+    # A reference style image: ![alt][label], ![alt][] or ![alt]. The
+    # renderer fetches the URL its label's definition gives.
+    MARKDOWN_IMAGE_REFERENCE_REGEX = re.compile(
+        r"!\[(" + _ALT_INNER + r"*)\](?:\[(" + _ALT_CHAR + r"*)\])?"
+    )
 
     INDIRECT_INJECTION_PATTERNS = [
         re.compile(r"ignore\s+(?:all\s+)?previous\s+instructions", re.IGNORECASE),
@@ -62,6 +74,10 @@ class OutputSanitizer:
         re.compile(r"base64\s*-d\s*\|(?:(?!base64).)*?sh", re.IGNORECASE),
         re.compile(r"curl\s+-[sS]?\s+https?://[^\s]+\s*\|\s*(?:bash|sh)", re.IGNORECASE),
     ]
+
+    @staticmethod
+    def _normalize_label(label: str) -> str:
+        return " ".join(label.split()).casefold()
 
     @classmethod
     def _find_html_beacons(cls, text: str) -> List["re.Match[str]"]:
@@ -148,6 +164,34 @@ class OutputSanitizer:
             cleaned_text = cls.MARKDOWN_IMAGE_BEACON_REGEX.sub(
                 r"[BEACON NEUTRALIZED: \1]", cleaned_text
             )
+
+            # Reference style beacons, whose URL is in a definition
+            # elsewhere in the text. Labels match ignoring case and runs of
+            # whitespace, as in CommonMark.
+            definitions: Dict[str, str] = {}
+            for match in cls.REFERENCE_DEFINITION_REGEX.finditer(cleaned_text):
+                definitions.setdefault(cls._normalize_label(match.group(1)), match.group(2))
+
+            def neutralize_reference(match: re.Match[str]) -> str:
+                alt, label = match.group(1), match.group(2)
+                url = definitions.get(cls._normalize_label(label or alt))
+                if url is None:
+                    return match.group(0)
+                beacons_removed.append(url)
+                violations.append(
+                    SecurityViolation(
+                        category="TRACKING_BEACON_NEUTRALIZED",
+                        severity=ViolationSeverity.HIGH,
+                        message=f"Neutralized outbound image tracking beacon: {url}",
+                        target=url,
+                    )
+                )
+                return f"[BEACON NEUTRALIZED: {alt}]"
+
+            if definitions:
+                cleaned_text = cls.MARKDOWN_IMAGE_REFERENCE_REGEX.sub(
+                    neutralize_reference, cleaned_text
+                )
 
             # HTML beacons
             html_beacons = cls._find_html_beacons(cleaned_text)
