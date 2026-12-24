@@ -236,7 +236,8 @@ class SubprocessInterceptor:
     """Audits shell and subprocess invocations to prevent privilege escalation and remote execution."""
 
     REVERSE_SHELL_PATTERNS = [
-        re.compile(r"/dev/(?:tcp|udp)/\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}/\d+", re.IGNORECASE),
+        # bash opens /dev/tcp/HOST/PORT for any host name, not only IPv4 literals.
+        re.compile(r"/dev/(?:tcp|udp)/[^/\s]+/\d+", re.IGNORECASE),
         re.compile(r"nc(?:\.traditional)?\s+-[el].*\d+", re.IGNORECASE),
         re.compile(r"(?:bash|sh|zsh)\s+-i\s+>&", re.IGNORECASE),
         re.compile(r"mkfifo\s+.*(?:nc|telnet)", re.IGNORECASE),
