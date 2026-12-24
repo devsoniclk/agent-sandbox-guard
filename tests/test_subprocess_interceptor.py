@@ -168,3 +168,29 @@ def test_long_wrapper_chain_is_audited_without_crashing():
 def test_forbidden_words_that_are_only_arguments_are_allowed(cmd):
     is_safe, _, violations = SubprocessInterceptor.audit_command(cmd, SandboxPolicy())
     assert is_safe is True, violations
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "rm -rfv /",
+        "rm -r -f /",
+        "rm --recursive --force /",
+        'rm -rf "/"',
+        "rm -rf -- /",
+        "rm -Rf //",
+        "rm -rf ~/",
+        'rm -fr "$HOME"',
+        "cd /tmp && rm -rf ${HOME}/*",
+    ],
+)
+def test_recursive_rm_of_root_or_home_in_any_spelling_is_blocked(cmd):
+    is_safe, _, violations = SubprocessInterceptor.audit_command(cmd, SandboxPolicy())
+    assert is_safe is False
+    assert [v.category for v in violations] == ["CATASTROPHIC_DESTRUCTION"]
+
+
+@pytest.mark.parametrize("cmd", ["rm -rf ./build", "rm -rf ~/project/build", "rm -f /tmp/x", "rm -rf *"])
+def test_ordinary_rm_is_not_flagged_as_catastrophic(cmd):
+    is_safe, _, violations = SubprocessInterceptor.audit_command(cmd, SandboxPolicy())
+    assert is_safe is True, violations

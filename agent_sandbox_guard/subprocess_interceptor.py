@@ -201,6 +201,37 @@ def _resolve_executables(argv: List[str]) -> List[Tuple[str, List[str]]]:
     return found
 
 
+def _is_root_or_home(word: str) -> bool:
+    """True for /, ~, $HOME and their spellings such as "//", "~/" or "/*"."""
+    for home in ("${HOME}", "$HOME", "~"):
+        if word == home or word.startswith(home + "/"):
+            word = "~" + word[len(home) :]
+            break
+    if not word.startswith(("/", "~")):
+        return False
+    word = re.sub(r"/+", "/", word).rstrip("*")
+    return word.rstrip("/") in ("", "~")
+
+
+def _is_recursive_rm_of_root_or_home(executable: str, argv: List[str]) -> bool:
+    """True when argv is an rm that recursively removes / or the home directory."""
+    if executable != "rm":
+        return False
+    recursive = False
+    operands: List[str] = []
+    options_done = False
+    for word in argv[1:]:
+        if options_done or not word.startswith("-") or word == "-":
+            operands.append(word)
+        elif word == "--":
+            options_done = True
+        elif word.startswith("--"):
+            recursive = recursive or word == "--recursive"
+        elif "r" in word[1:].lower():
+            recursive = True
+    return recursive and any(_is_root_or_home(word) for word in operands)
+
+
 class SubprocessInterceptor:
     """Audits shell and subprocess invocations to prevent privilege escalation and remote execution."""
 
@@ -315,6 +346,21 @@ class SubprocessInterceptor:
 
         for executable, argv in commands:
             violations.extend(cls._audit_single_command(executable, argv, cmd_str, policy))
+
+        # The patterns above miss rm spellings such as "rm -r -f /",
+        # "rm -rfv /", "rm -rf ~/" or a quoted "/", so check the parsed words too.
+        if any(_is_recursive_rm_of_root_or_home(exe, argv) for exe, argv in commands) and not any(
+            v.category == "CATASTROPHIC_DESTRUCTION" for v in violations
+        ):
+            violations.append(
+                SecurityViolation(
+                    category="CATASTROPHIC_DESTRUCTION",
+                    severity=ViolationSeverity.CRITICAL,
+                    message="Catastrophic filesystem or system wipe command detected",
+                    target=cmd_str,
+                    metadata={"rule": "recursive rm of root or home directory"},
+                )
+            )
 
         is_allowed = len(violations) == 0
         return is_allowed, tokens, violations
