@@ -208,3 +208,31 @@ def test_dev_tcp_connections_to_host_names_are_detected(cmd):
     is_safe, _, violations = SubprocessInterceptor.audit_command(cmd, SandboxPolicy())
     assert is_safe is False
     assert any(v.category == "REVERSE_SHELL_DETECTED" for v in violations)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    ["echo $((1+2))", "echo $(( (2 + 3) * 4 | 1 ))", "ls $((n & 1))", "(( count++ )) && ls"],
+)
+def test_arithmetic_is_not_a_command_under_a_whitelist(cmd):
+    # $((...)) and (( ... )) evaluate an expression; nothing in them is run.
+    policy = SandboxPolicy(allowed_commands=["echo", "ls"])
+    is_safe, tokens, violations = SubprocessInterceptor.audit_command(cmd, policy)
+    assert is_safe is True, [v.target for v in violations]
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo $(( $(sudo id) + 1 ))",
+        "echo $(( `sudo id` ))",
+        "echo $((sudo id) )",  # bash reads this as $( (sudo id) )
+        "echo $(( 1 ')' )); sudo id",
+        "(( 1 )) && sudo id",
+    ],
+)
+def test_commands_around_or_inside_arithmetic_are_still_checked(cmd):
+    policy = SandboxPolicy(allowed_commands=["echo", "ls"])
+    is_safe, tokens, violations = SubprocessInterceptor.audit_command(cmd, policy)
+    assert is_safe is False
+    assert any(v.target == "sudo" for v in violations)

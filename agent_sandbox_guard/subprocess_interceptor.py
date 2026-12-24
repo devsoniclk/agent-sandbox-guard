@@ -43,6 +43,36 @@ _NUMBER_RE = re.compile(r"^-?\d+(?:\.\d+)?[smhd]?$")
 _REDIRECTION_RE = re.compile(r"^(?:\d*|&)(?:<<?<?|>>?|<>|>&|<&|>\|)")
 # Stands in for a $(...) or backtick substitution inside the enclosing command.
 _SUBSTITUTION = "__substitution__"
+# Stack kinds for $((...)) arithmetic expansion and the (( ... )) command.
+_ARITHMETIC = ("$((", "((")
+
+
+def _is_arithmetic(line: str, start: int) -> bool:
+    """True when the "((" at line[start] opens an arithmetic expression.
+
+    Like bash, "((" is arithmetic only when the parenthesis that brings
+    the depth back to zero is followed by a second ")". Otherwise, as in
+    "$((sudo id) )", it opens a command substitution or nested subshells.
+    """
+    depth = 0
+    i = start + 2
+    while i < len(line):
+        ch = line[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch in ("'", '"'):
+            # A quoted ")" would end the expression here but not when the
+            # line is split; treat the text as commands to stay strict.
+            return False
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if depth == 0:
+                return line[i + 1 : i + 2] == ")"
+            depth -= 1
+        i += 1
+    return False
 
 
 def _split_shell_line(line: str) -> List[str]:
@@ -53,6 +83,8 @@ def _split_shell_line(line: str) -> List[str]:
     quotes and backslash escapes. A substitution is returned as a command
     of its own and replaced by a placeholder word in the enclosing command,
     so text after it (``x=$(true) sudo id``) stays part of that command.
+    Arithmetic (``$((1+2))`` and ``(( i++ ))``) runs no command, so its
+    text is dropped; a substitution inside it is still returned.
     """
     commands: List[str] = []
     buf: List[str] = []
@@ -78,9 +110,18 @@ def _split_shell_line(line: str) -> List[str]:
 
     def close_substitution() -> None:
         nonlocal buf, quote, in_command_position
+        kind = stack[-1][0]
+        if kind in _ARITHMETIC:
+            # The expression itself is not a command.
+            buf.clear()
+            arith_depth.pop()
         flush(False)
         _, quote, buf, in_command_position = stack.pop()
-        buf.append(_SUBSTITUTION)
+        if kind != "((":
+            buf.append(_SUBSTITUTION)
+
+    # Parenthesis depth inside each open arithmetic expression.
+    arith_depth: List[int] = []
 
     i = 0
     while i < len(line):
@@ -93,6 +134,11 @@ def _split_shell_line(line: str) -> List[str]:
         elif ch == "\\":
             buf.append(line[i : i + 2])
             i += 2
+            continue
+        elif ch == "$" and nxt == "(" and _is_arithmetic(line, i + 1):
+            open_substitution("$((")
+            arith_depth.append(0)
+            i += 3
             continue
         elif ch == "$" and nxt == "(":
             open_substitution("$(")
@@ -110,6 +156,29 @@ def _split_shell_line(line: str) -> List[str]:
         elif ch in ("'", '"'):
             buf.append(ch)
             quote = ch
+        elif stack and stack[-1][0] in _ARITHMETIC:
+            # Inside arithmetic only substitutions run commands: "|", "&"
+            # and ";" are operators, and ")" at depth zero ends it.
+            if ch == ")" and arith_depth[-1] == 0:
+                close_substitution()
+                i += 2 if nxt == ")" else 1
+                continue
+            if ch in "()":
+                arith_depth[-1] += 1 if ch == "(" else -1
+            buf.append(ch)
+        elif (
+            ch == "("
+            and nxt == "("
+            and in_command_position
+            and not "".join(buf).strip()
+            and _is_arithmetic(line, i)
+        ):
+            # An arithmetic command such as "(( i++ ))".
+            flush(True)
+            open_substitution("((")
+            arith_depth.append(0)
+            i += 2
+            continue
         elif ch == ")":
             if stack and stack[-1][0] == "$(":
                 close_substitution()
