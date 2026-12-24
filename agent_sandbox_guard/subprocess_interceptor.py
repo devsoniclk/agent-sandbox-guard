@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+from collections import deque
 from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 from agent_sandbox_guard.types import (
@@ -12,6 +13,192 @@ from agent_sandbox_guard.types import (
     SecurityViolation,
     ViolationSeverity,
 )
+
+# Words that may precede the real command in a shell line without being it.
+_SHELL_PREFIX_WORDS = frozenset(
+    {"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "time"}
+)
+
+# Commands that run another command given as their arguments, mapped to
+# their options that take a separate value.
+_COMMAND_WRAPPERS = {
+    "env": frozenset({"-u", "--unset", "-C", "--chdir"}),
+    "command": frozenset(),
+    "exec": frozenset({"-a"}),
+    "builtin": frozenset(),
+    "nohup": frozenset(),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "time": frozenset({"-f", "--format", "-o", "--output"}),
+    "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
+    "setsid": frozenset(),
+    "stdbuf": frozenset({"-i", "-o", "-e"}),
+    "xargs": frozenset({"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"}),
+}
+
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish"})
+
+_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_NUMBER_RE = re.compile(r"^-?\d+(?:\.\d+)?[smhd]?$")
+# A redirection word such as ">", "2>", ">>out" or "2>&1".
+_REDIRECTION_RE = re.compile(r"^(?:\d*|&)(?:<<?<?|>>?|<>|>&|<&|>\|)")
+# Stands in for a $(...) or backtick substitution inside the enclosing command.
+_SUBSTITUTION = "__substitution__"
+
+
+def _split_shell_line(line: str) -> List[str]:
+    """Split a shell line into the pieces that run as separate commands.
+
+    Splits on unquoted ``;``, ``&``, ``&&``, ``|``, ``||``, newlines,
+    subshell and ``case`` parentheses, ``$(...)`` and backticks, honouring
+    quotes and backslash escapes. A substitution is returned as a command
+    of its own and replaced by a placeholder word in the enclosing command,
+    so text after it (``x=$(true) sudo id``) stays part of that command.
+    """
+    commands: List[str] = []
+    buf: List[str] = []
+    # (kind, quote, enclosing buffer, enclosing command position)
+    stack: List[Tuple[str, Optional[str], List[str], bool]] = []
+    quote: Optional[str] = None
+    in_command_position = True
+
+    def flush(next_is_command: bool) -> None:
+        nonlocal in_command_position
+        text = "".join(buf).strip()
+        if text and in_command_position:
+            commands.append(text)
+        buf.clear()
+        in_command_position = next_is_command
+
+    def open_substitution(kind: str) -> None:
+        nonlocal buf, quote, in_command_position
+        stack.append((kind, quote, buf, in_command_position))
+        buf = []
+        quote = None
+        in_command_position = True
+
+    def close_substitution() -> None:
+        nonlocal buf, quote, in_command_position
+        flush(False)
+        _, quote, buf, in_command_position = stack.pop()
+        buf.append(_SUBSTITUTION)
+
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        nxt = line[i + 1] if i + 1 < len(line) else ""
+        if quote == "'":
+            buf.append(ch)
+            if ch == "'":
+                quote = None
+        elif ch == "\\":
+            buf.append(line[i : i + 2])
+            i += 2
+            continue
+        elif ch == "$" and nxt == "(":
+            open_substitution("$(")
+            i += 2
+            continue
+        elif ch == "`":
+            if stack and stack[-1][0] == "`":
+                close_substitution()
+            else:
+                open_substitution("`")
+        elif quote == '"':
+            buf.append(ch)
+            if ch == '"':
+                quote = None
+        elif ch in ("'", '"'):
+            buf.append(ch)
+            quote = ch
+        elif ch == ")":
+            if stack and stack[-1][0] == "$(":
+                close_substitution()
+            else:
+                # The end of a subshell or of a case pattern: what follows
+                # ("case x in a) sudo id;;") is a command again.
+                flush(True)
+        elif ch == "&" and (nxt == ">" or (buf and buf[-1] in (">", "<"))):
+            # Redirections such as 2>&1 and &> are not command separators.
+            buf.append(ch)
+        elif ch in (";", "&", "|", "\n", "("):
+            flush(True)
+        else:
+            buf.append(ch)
+        i += 1
+    while stack:
+        close_substitution()
+    flush(False)
+    return commands
+
+
+def _words(text: str) -> List[str]:
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
+def _skip_command_prefix(argv: List[str], i: int) -> int:
+    """Skip variable assignments, keywords such as ``if`` or ``!`` and
+    redirections that may precede the command word."""
+    while i < len(argv):
+        word = argv[i]
+        if _ASSIGNMENT_RE.match(word) or word in _SHELL_PREFIX_WORDS:
+            i += 1
+        elif _REDIRECTION_RE.match(word):
+            # ">" alone takes the next word as its target; ">out" does not.
+            i += 2 if _REDIRECTION_RE.sub("", word) == "" else 1
+        else:
+            break
+    return i
+
+
+def _resolve_executables(argv: List[str]) -> List[Tuple[str, List[str]]]:
+    """Return (executable, argv) for each command argv runs, looking through
+    variable assignments, wrappers such as ``env`` or ``nohup``, and the
+    script given to ``sh -c``.
+
+    Works through a queue rather than recursing, so a long chain of
+    wrappers or nested shells cannot exhaust the interpreter's stack. Each
+    nested script is shorter than the line it came from, so this ends.
+    """
+    found: List[Tuple[str, List[str]]] = []
+    pending: deque[List[str]] = deque([argv])
+    while pending:
+        current = pending.popleft()
+        i = _skip_command_prefix(current, 0)
+        while i < len(current):
+            executable = os.path.basename(current[i]).lower()
+            found.append((executable, current[i:]))
+            i += 1
+            if executable == _SUBSTITUTION:
+                # The command word comes from a substitution, which may
+                # expand to nothing ("$(true) sudo id" runs sudo), so the
+                # next word is checked too. An allowed_commands list still
+                # refuses the unknown command word itself.
+                i = _skip_command_prefix(current, i)
+                continue
+            if executable in _COMMAND_WRAPPERS:
+                value_options = _COMMAND_WRAPPERS[executable]
+                while i < len(current):
+                    word = current[i]
+                    if word in value_options:
+                        i += 2
+                    elif word.startswith("-") or _ASSIGNMENT_RE.match(word) or _NUMBER_RE.match(word):
+                        i += 1
+                    else:
+                        break
+                i = _skip_command_prefix(current, i)
+                continue
+            if executable in _SHELLS:
+                for j in range(i, len(current)):
+                    word = current[j]
+                    if word.startswith("-") and not word.startswith("--") and "c" in word[1:]:
+                        if j + 1 < len(current):
+                            pending.extend(_words(piece) for piece in _split_shell_line(current[j + 1]))
+                        break
+            break
+    return found
 
 
 class SubprocessInterceptor:
@@ -116,7 +303,32 @@ class SubprocessInterceptor:
         if not tokens:
             return True, [], []
 
-        executable = os.path.basename(tokens[0]).lower()
+        # Every command the line runs is checked, not only the first word:
+        # "ls; sudo id", "env sudo id" and "sh -c 'sudo id'" all run sudo.
+        if isinstance(command, str):
+            pieces = [_words(piece) for piece in _split_shell_line(command)]
+        else:
+            pieces = [tokens]
+        commands: List[Tuple[str, List[str]]] = []
+        for piece in pieces:
+            commands.extend(_resolve_executables(piece))
+
+        for executable, argv in commands:
+            violations.extend(cls._audit_single_command(executable, argv, cmd_str, policy))
+
+        is_allowed = len(violations) == 0
+        return is_allowed, tokens, violations
+
+    @classmethod
+    def _audit_single_command(
+        cls,
+        executable: str,
+        tokens: List[str],
+        cmd_str: str,
+        policy: SandboxPolicy,
+    ) -> List[SecurityViolation]:
+        """Check one command of a shell line against the binary rules."""
+        violations: List[SecurityViolation] = []
 
         # 4. Check forbidden commands
         if executable in policy.forbidden_commands:
@@ -167,8 +379,7 @@ class SubprocessInterceptor:
                 )
             )
 
-        is_allowed = len(violations) == 0
-        return is_allowed, tokens, violations
+        return violations
 
     @classmethod
     def sanitize_environment(

