@@ -166,7 +166,7 @@ def test_trailing_dot_entry_does_not_widen_the_allowlist():
 @pytest.mark.parametrize("allowed", [" ", "."])
 def test_blank_allowed_domain_entry_matches_no_host(allowed):
     policy = SandboxPolicy(allow_network=True, allowed_domains=[allowed])
-    is_safe, violations = NetworkEgressEnforcer.validate_destination("http:///x", policy)
+    is_safe, violations = NetworkEgressEnforcer.validate_destination("http://example.com/", policy)
     assert is_safe is False
     assert violations[0].category == "DOMAIN_NOT_WHITELISTED"
 
@@ -232,3 +232,36 @@ def test_percent_encoded_hosts_are_judged_decoded(target, category):
 def test_percent_encoded_allowed_host_still_passes():
     policy = SandboxPolicy(allow_network=True, allowed_domains=["example.com"])
     assert NetworkEgressEnforcer.validate_destination("https://%65xample.com/", policy) == (True, [])
+
+
+@pytest.mark.parametrize(
+    "target, category",
+    [
+        ("http:/169.254.169.254/latest/meta-data", "CLOUD_METADATA_SSRF_ATTEMPT"),
+        ("http:///169.254.169.254/latest/meta-data", "CLOUD_METADATA_SSRF_ATTEMPT"),
+        ("HTTP:169.254.169.254/latest/meta-data", "CLOUD_METADATA_SSRF_ATTEMPT"),
+        ("https:127.0.0.1/admin", "INTERNAL_NETWORK_SSRF_DEFENSE"),
+        ("ws:////localhost:8080/socket", "INTERNAL_NETWORK_SSRF_DEFENSE"),
+    ],
+)
+def test_special_scheme_urls_are_judged_by_the_host_after_any_slashes(target, category):
+    # curl and WHATWG URL parsers read "http:/host" and "http:///host" as
+    # http://host, but urlparse finds no host there, so with network egress
+    # allowed and no allowlist the guard approved them unchecked.
+    policy = SandboxPolicy(allow_network=True)
+    is_safe, violations = NetworkEgressEnforcer.validate_destination(target, policy)
+    assert is_safe is False
+    assert violations[0].category == category
+
+
+@pytest.mark.parametrize("target", ["file:///etc/passwd", "http://:8080/", "http://"])
+def test_destination_without_a_readable_host_is_refused(target):
+    policy = SandboxPolicy(allow_network=True)
+    is_safe, violations = NetworkEgressEnforcer.validate_destination(target, policy)
+    assert is_safe is False
+    assert [v.category for v in violations] == ["MALFORMED_DESTINATION"]
+
+
+def test_allowed_special_scheme_url_with_one_slash_still_passes():
+    policy = SandboxPolicy(allow_network=True, allowed_domains=["example.com"])
+    assert NetworkEgressEnforcer.validate_destination("https:/example.com/v1", policy) == (True, [])

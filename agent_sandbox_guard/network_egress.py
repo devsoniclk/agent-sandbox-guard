@@ -18,6 +18,10 @@ from agent_sandbox_guard.types import (
 # An IPv4 address in any spelling inet_aton accepts: 2852039166, 0xa9fea9fe,
 # 0251.0376.0251.0376 or 127.1. HTTP clients such as curl accept them too.
 _LEGACY_IPV4_RE = re.compile(r"^(?:0x[0-9a-f]*|\d+)(?:\.(?:0x[0-9a-f]*|\d+)){0,3}$")
+# A URL scheme whose host WHATWG URL parsers (browsers, Node fetch) read
+# after any number of slashes, as in "http:/host" or "http:///host"; curl
+# accepts one to three.
+_SPECIAL_SCHEME_RE = re.compile(r"^\s*((?:https?|wss?|ftp):)/*", re.IGNORECASE)
 
 
 def _normalize_host(hostname: str) -> str:
@@ -102,13 +106,18 @@ class NetworkEgressEnforcer:
         # Parse target as URL or raw host. A target without a scheme, such
         # as "169.254.169.254/latest" or "user@host:80", is read as the
         # authority of a URL, the way curl and wget read it.
-        bare_ipv6 = "://" not in target_url_or_host and (
-            not target_url_or_host.startswith("[") and target_url_or_host.count(":") > 1
+        special = _SPECIAL_SCHEME_RE.match(target_url_or_host)
+        if special:
+            target = special.group(1) + "//" + target_url_or_host[special.end() :]
+        else:
+            target = target_url_or_host
+        bare_ipv6 = "://" not in target and (
+            not target.startswith("[") and target.count(":") > 1
         )
         if bare_ipv6:
-            hostname = target_url_or_host
+            hostname = target
         else:
-            url = target_url_or_host if "://" in target_url_or_host else "//" + target_url_or_host
+            url = target if "://" in target else "//" + target
             try:
                 hostname = urlparse(url).hostname or ""
             except ValueError as err:
@@ -122,6 +131,19 @@ class NetworkEgressEnforcer:
                     )
                 )
                 return False, violations
+
+        if not hostname.strip():
+            # Such as "file:///etc/passwd" or "http://:8080/": a destination
+            # whose host cannot be read cannot be checked, so it is refused.
+            violations.append(
+                SecurityViolation(
+                    category="MALFORMED_DESTINATION",
+                    severity=ViolationSeverity.HIGH,
+                    message=f"Destination '{target_url_or_host}' names no host that can be checked",
+                    target=target_url_or_host,
+                )
+            )
+            return False, violations
 
         hostname_lower = _normalize_host(hostname)
 
