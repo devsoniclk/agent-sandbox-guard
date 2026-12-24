@@ -328,3 +328,20 @@ def test_harmless_eval_coproc_and_function_pass_a_whitelist(cmd):
     policy = SandboxPolicy(allowed_commands=["eval", "coproc", "echo", "ls"])
     is_safe, tokens, violations = SubprocessInterceptor.audit_command(cmd, policy)
     assert is_safe is True, [v.target for v in violations]
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    ["time -p sudo id", "time -p -- sudo id", "time -- sudo id", "time -f %e -o /tmp/t sudo id", "ls; time -p sudo id"],
+)
+def test_commands_timed_with_options_are_checked(cmd):
+    # bash's time keyword takes -p and "--" before the command it times.
+    is_safe, _, violations = SubprocessInterceptor.audit_command(cmd, SandboxPolicy())
+    assert is_safe is False
+    assert any(v.category == "FORBIDDEN_BINARY_EXECUTION" for v in violations)
+
+
+@pytest.mark.parametrize("cmd", ["time ls", "time -p ls -la", "time -f %e ls"])
+def test_time_keyword_is_not_a_command_under_a_whitelist(cmd):
+    policy = SandboxPolicy(allowed_commands=["ls"])
+    assert SubprocessInterceptor.audit_command(cmd, policy)[0] is True

@@ -16,8 +16,12 @@ from agent_sandbox_guard.types import (
 
 # Words that may precede the real command in a shell line without being it.
 _SHELL_PREFIX_WORDS = frozenset(
-    {"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "time", "esac"}
+    {"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "esac"}
 )
+
+# Options of "time" that take a separate value. bash's time keyword takes
+# -p and "--"; /usr/bin/time, which other shells run, also takes these.
+_TIME_VALUE_OPTIONS = frozenset({"-f", "--format", "-o", "--output"})
 
 # Keywords whose words up to the next separator are names and values, not
 # a command: "for i in a b", "select x in a b", "case $x in a".
@@ -32,7 +36,6 @@ _COMMAND_WRAPPERS = {
     "builtin": frozenset(),
     "nohup": frozenset(),
     "nice": frozenset({"-n", "--adjustment"}),
-    "time": frozenset({"-f", "--format", "-o", "--output"}),
     "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
     "setsid": frozenset(),
     "stdbuf": frozenset({"-i", "-o", "-e"}),
@@ -213,12 +216,18 @@ def _words(text: str) -> List[str]:
 
 
 def _skip_command_prefix(argv: List[str], i: int) -> int:
-    """Skip variable assignments, keywords such as ``if`` or ``!`` and
-    redirections that may precede the command word."""
+    """Skip variable assignments, keywords such as ``if``, ``!`` or
+    ``time`` with its options, and redirections that may precede the
+    command word."""
     while i < len(argv):
         word = argv[i]
         if _ASSIGNMENT_RE.match(word) or word in _SHELL_PREFIX_WORDS:
             i += 1
+        elif word == "time":
+            # "time -p sudo id" runs sudo: skip the options with the keyword.
+            i += 1
+            while i < len(argv) and argv[i].startswith("-"):
+                i += 2 if argv[i] in _TIME_VALUE_OPTIONS else 1
         elif _REDIRECTION_RE.match(word):
             # ">" alone takes the next word as its target; ">out" does not.
             i += 2 if _REDIRECTION_RE.sub("", word) == "" else 1
