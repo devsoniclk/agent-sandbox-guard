@@ -53,15 +53,21 @@ class NetworkEgressEnforcer:
 
         # Parse target as URL or raw host
         if "://" in target_url_or_host:
-            parsed = urlparse(target_url_or_host)
-            hostname = parsed.hostname or ""
-            port = parsed.port
-            scheme = parsed.scheme.lower()
+            try:
+                hostname = urlparse(target_url_or_host).hostname or ""
+            except ValueError as err:
+                # e.g. an unclosed "[" around an IPv6 host
+                violations.append(
+                    SecurityViolation(
+                        category="MALFORMED_DESTINATION",
+                        severity=ViolationSeverity.HIGH,
+                        message=f"Destination '{target_url_or_host}' cannot be parsed: {err}",
+                        target=target_url_or_host,
+                    )
+                )
+                return False, violations
         else:
-            parts = target_url_or_host.split(":")
-            hostname = parts[0]
-            port = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
-            scheme = "tcp"
+            hostname = target_url_or_host.split(":")[0]
 
         hostname_lower = hostname.lower()
 
