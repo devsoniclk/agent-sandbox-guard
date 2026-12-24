@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import socket
 from typing import List, Tuple
 from urllib.parse import urlparse
 
@@ -12,6 +13,34 @@ from agent_sandbox_guard.types import (
     SecurityViolation,
     ViolationSeverity,
 )
+
+# An IPv4 address in any spelling inet_aton accepts: 2852039166, 0xa9fea9fe,
+# 0251.0376.0251.0376 or 127.1. HTTP clients such as curl accept them too.
+_LEGACY_IPV4_RE = re.compile(r"^(?:0x[0-9a-f]*|\d+)(?:\.(?:0x[0-9a-f]*|\d+)){0,3}$")
+
+
+def _normalize_host(hostname: str) -> str:
+    """Return the canonical spelling of a host name or IP address.
+
+    Lowercases, drops a trailing dot and IPv6 brackets, rewrites numeric
+    IPv4 spellings to dotted quads and IPv4 mapped IPv6 addresses to the
+    IPv4 address, so every spelling of one host is judged the same way.
+    """
+    host = hostname.strip().lower().rstrip(".")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if _LEGACY_IPV4_RE.match(host):
+        try:
+            return socket.inet_ntoa(socket.inet_aton(host))
+        except OSError:
+            return host
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    return str(ip)
 
 
 class NetworkEgressEnforcer:
@@ -27,14 +56,19 @@ class NetworkEgressEnforcer:
     @classmethod
     def is_private_ip(cls, hostname: str) -> bool:
         """Check if hostname resolves to an RFC 1918 or loopback private IP address."""
+        host = _normalize_host(hostname)
+        if host == "localhost" or host.endswith(".localhost"):
+            # RFC 6761: these names always resolve to the loopback interface.
+            return True
         try:
-            ip = ipaddress.ip_address(hostname)
+            ip = ipaddress.ip_address(host)
             return (
                 ip.is_private
                 or ip.is_loopback
                 or ip.is_link_local
                 or ip.is_reserved
                 or ip.is_multicast
+                or ip.is_unspecified
             )
         except ValueError:
             return False
@@ -66,10 +100,14 @@ class NetworkEgressEnforcer:
                     )
                 )
                 return False, violations
+        elif target_url_or_host.startswith("[") and "]" in target_url_or_host:
+            hostname = target_url_or_host[1 : target_url_or_host.index("]")]
+        elif target_url_or_host.count(":") > 1:
+            hostname = target_url_or_host  # a bare IPv6 address
         else:
             hostname = target_url_or_host.split(":")[0]
 
-        hostname_lower = hostname.lower()
+        hostname_lower = _normalize_host(hostname)
 
         # 1. Cloud metadata service SSRF defense (CRITICAL)
         if hostname_lower in cls.CLOUD_METADATA_HOSTS or hostname_lower.endswith(".internal"):

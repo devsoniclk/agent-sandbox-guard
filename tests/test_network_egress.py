@@ -61,3 +61,45 @@ def test_unparseable_url_is_refused_not_raised():
     is_safe, violations = NetworkEgressEnforcer.validate_destination("http://[::1/admin", policy)
     assert is_safe is False
     assert [v.category for v in violations] == ["MALFORMED_DESTINATION"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://2852039166/latest/meta-data",
+        "http://0xa9fea9fe/latest/meta-data",
+        "http://0251.0376.0251.0376/latest/meta-data",
+        "http://169.254.169.254./latest/meta-data",
+        "http://[::ffff:169.254.169.254]/latest/meta-data",
+        "http://METADATA.GOOGLE.INTERNAL./computeMetadata/v1/",
+    ],
+)
+def test_cloud_metadata_blocked_in_any_host_spelling(url):
+    policy = SandboxPolicy(allow_network=True)
+    is_safe, violations = NetworkEgressEnforcer.validate_destination(url, policy)
+    assert is_safe is False
+    assert any(v.category == "CLOUD_METADATA_SSRF_ATTEMPT" for v in violations)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "http://localhost:8080/admin",
+        "http://app.localhost/",
+        "http://127.1/",
+        "http://0/",
+        "http://0x7f000001/",
+        "[::1]:8080",
+    ],
+)
+def test_loopback_blocked_in_any_host_spelling(target):
+    policy = SandboxPolicy(allow_network=True)
+    is_safe, violations = NetworkEgressEnforcer.validate_destination(target, policy)
+    assert is_safe is False
+    assert any(v.category == "INTERNAL_NETWORK_SSRF_DEFENSE" for v in violations)
+
+
+def test_localhost_still_reachable_when_allowed():
+    policy = SandboxPolicy(allow_network=True, allowed_domains=["localhost"])
+    is_safe, violations = NetworkEgressEnforcer.validate_destination("http://localhost:8080/", policy)
+    assert is_safe is True, violations
