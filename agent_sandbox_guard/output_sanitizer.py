@@ -30,11 +30,19 @@ class OutputSanitizer:
     # and the URL stops at the next "![", which keeps the search linear: a
     # lazy ".*?" retried the rest of the line from every "![", so a long
     # line of them took minutes.
+    # ![alt](url), ![alt](<url>), either with a "title", 'title' or (title)
+    # after the URL, and protocol relative URLs (//host/...).
     MARKDOWN_IMAGE_BEACON_REGEX = re.compile(
-        r"!\[(" + _ALT_INNER + r"*)\]\((https?://" + _URL_CHAR + r"+)\)", re.IGNORECASE
+        r"!\[(" + _ALT_INNER + r"*)\]\(\s*"
+        r"(?:<((?:https?:)?//[^\s<>]+)>|((?:https?:)?//" + _URL_CHAR + r"+))"
+        r"""(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)""",
+        re.IGNORECASE,
     )
+    # src="url", src='url' or an unquoted src=url, also protocol relative.
     HTML_IMG_BEACON_REGEX = re.compile(
-        r"""<img\s+[^>]*?src=["'](https?://[^"']+)["'][^>]*?>""", re.IGNORECASE
+        r"""<img\s+[^>]*?(?<![\w-])src\s*=\s*(?:"((?:https?:)?//[^"]+)"|'((?:https?:)?//[^']+)'"""
+        r"""|((?:https?:)?//[^\s"'>]+))[^>]*>""",
+        re.IGNORECASE,
     )
     _HTML_IMG_START_REGEX = re.compile(r"<img\s", re.IGNORECASE)
 
@@ -125,7 +133,7 @@ class OutputSanitizer:
         if policy.strip_markdown_beacons:
             # Markdown beacons
             for match in cls.MARKDOWN_IMAGE_BEACON_REGEX.finditer(cleaned_text):
-                url = match.group(2)
+                url = match.group(2) or match.group(3)
                 beacons_removed.append(url)
                 violations.append(
                     SecurityViolation(
@@ -144,7 +152,7 @@ class OutputSanitizer:
             # HTML beacons
             html_beacons = cls._find_html_beacons(cleaned_text)
             for match in html_beacons:
-                url = match.group(1)
+                url = next(group for group in match.groups() if group)
                 beacons_removed.append(url)
                 violations.append(
                     SecurityViolation(
