@@ -129,3 +129,43 @@ def test_destination_without_a_scheme_is_judged_by_its_host(target):
 def test_allowed_destination_without_a_scheme_still_passes(target):
     policy = SandboxPolicy(allow_network=True, allowed_domains=["example.com"])
     assert NetworkEgressEnforcer.validate_destination(target, policy) == (True, [])
+
+
+@pytest.mark.parametrize(
+    "allowed, target",
+    [
+        ("example.com.", "https://example.com/"),
+        ("example.com.", "https://api.example.com/v1"),
+        (" Example.COM. ", "https://example.com/"),
+        ("::ffff:93.184.216.34", "http://93.184.216.34/"),
+        ("[2606:4700::1111]", "http://[2606:4700::1111]/"),
+    ],
+)
+def test_allowed_domain_entries_are_normalized_like_hosts(allowed, target):
+    # The host is lowercased, stripped of a trailing dot and brackets and
+    # rewritten to one IP spelling; an allowlist entry must be read the same
+    # way or the hosts it names are refused.
+    policy = SandboxPolicy(allow_network=True, allowed_domains=[allowed])
+    assert NetworkEgressEnforcer.validate_destination(target, policy) == (True, [])
+
+
+@pytest.mark.parametrize("allowed", ["LOCALHOST", "localhost.", "127.000.000.001", "::ffff:127.0.0.1"])
+def test_localhost_allowed_in_any_spelling(allowed):
+    policy = SandboxPolicy(allow_network=True, allowed_domains=[allowed])
+    _, violations = NetworkEgressEnforcer.validate_destination("http://localhost:8080/", policy)
+    assert not any(v.category == "INTERNAL_NETWORK_SSRF_DEFENSE" for v in violations), violations
+
+
+def test_trailing_dot_entry_does_not_widen_the_allowlist():
+    policy = SandboxPolicy(allow_network=True, allowed_domains=["example.com."])
+    is_safe, violations = NetworkEgressEnforcer.validate_destination("https://evilexample.com/", policy)
+    assert is_safe is False
+    assert violations[0].category == "DOMAIN_NOT_WHITELISTED"
+
+
+@pytest.mark.parametrize("allowed", [" ", "."])
+def test_blank_allowed_domain_entry_matches_no_host(allowed):
+    policy = SandboxPolicy(allow_network=True, allowed_domains=[allowed])
+    is_safe, violations = NetworkEgressEnforcer.validate_destination("http:///x", policy)
+    assert is_safe is False
+    assert violations[0].category == "DOMAIN_NOT_WHITELISTED"
