@@ -44,6 +44,8 @@ _COMMAND_WRAPPERS = {
 }
 
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish"})
+# Long options of a shell that take the next word as their value.
+_SHELL_LONG_VALUE_OPTIONS = frozenset({"--rcfile", "--init-file"})
 
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _NUMBER_RE = re.compile(r"^-?\d+(?:\.\d+)?[smhd]?$")
@@ -236,6 +238,32 @@ def _skip_command_prefix(argv: List[str], i: int) -> int:
     return i
 
 
+def _shell_c_script(argv: List[str], i: int) -> Optional[str]:
+    """Return the script that ``sh -c`` runs, given the shell's arguments
+    from argv[i], or None when no -c option comes before the operands.
+
+    Like bash, the script is the first word after all the options, not the
+    word after -c: "bash -c -x 'sudo id'" and "bash -c -- 'sudo id'" run sudo.
+    """
+    command_mode = False
+    while i < len(argv):
+        word = argv[i]
+        if word in ("--", "-"):
+            i += 1
+            break
+        if word.startswith("--"):
+            i += 2 if word in _SHELL_LONG_VALUE_OPTIONS else 1
+        elif word.startswith(("-", "+")) and len(word) > 1:
+            command_mode = command_mode or (word[0] == "-" and "c" in word[1:])
+            # -o NAME and -O NAME (or +o, +O) take the next word.
+            i += 2 if "o" in word[1:] or "O" in word[1:] else 1
+        else:
+            break
+    if command_mode and i < len(argv):
+        return argv[i]
+    return None
+
+
 def _env_split_string(argv: List[str], i: int) -> Optional[List[str]]:
     """When argv[i] is env's -S STRING (--split-string), return env with
     STRING split into words in its place, then the words after it. None
@@ -333,12 +361,9 @@ def _resolve_executables(argv: List[str]) -> List[Tuple[str, List[str]]]:
                 pending.extend(_words(piece) for piece in _split_shell_line(script))
                 break
             if executable in _SHELLS:
-                for j in range(i, len(current)):
-                    word = current[j]
-                    if word.startswith("-") and not word.startswith("--") and "c" in word[1:]:
-                        if j + 1 < len(current):
-                            pending.extend(_words(piece) for piece in _split_shell_line(current[j + 1]))
-                        break
+                script = _shell_c_script(current, i)
+                if script is not None:
+                    pending.extend(_words(piece) for piece in _split_shell_line(script))
             break
     return found
 

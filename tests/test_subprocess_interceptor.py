@@ -372,3 +372,28 @@ def test_env_split_string_commands_are_checked(cmd):
 def test_harmless_env_split_string_passes_a_whitelist(cmd):
     policy = SandboxPolicy(allowed_commands=["env", "ls"])
     assert SubprocessInterceptor.audit_command(cmd, policy)[0] is True
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "bash -c -- 'sudo id'",
+        "bash -c -x 'sudo id'",
+        "bash -c -o pipefail 'sudo id'",
+        "bash -c +x 'sudo id'",
+        "sh -e -c -- 'sudo id'",
+        "bash --rcfile /dev/null -c 'sudo id'",
+        "bash -O extglob -c 'sudo id'",
+    ],
+)
+def test_shell_script_after_options_that_follow_c_is_checked(cmd):
+    # bash runs the first word after all the options, not the word after -c.
+    is_safe, _, violations = SubprocessInterceptor.audit_command(cmd, SandboxPolicy())
+    assert is_safe is False
+    assert any(v.category == "FORBIDDEN_BINARY_EXECUTION" for v in violations)
+
+
+@pytest.mark.parametrize("cmd", ["bash -c -- 'ls -la'", "sh -ec 'ls'", "bash script.sh -c sudo"])
+def test_shell_operands_that_are_not_a_c_script_pass_a_whitelist(cmd):
+    policy = SandboxPolicy(allowed_commands=["bash", "sh", "ls"])
+    assert SubprocessInterceptor.audit_command(cmd, policy)[0] is True
