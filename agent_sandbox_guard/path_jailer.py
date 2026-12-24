@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -15,12 +14,6 @@ from agent_sandbox_guard.types import (
 )
 
 
-@lru_cache(maxsize=8192)
-def _cached_canonicalize(raw_path: str) -> str:
-    expanded = os.path.expanduser(os.path.expandvars(raw_path))
-    return os.path.realpath(expanded)
-
-
 class PathJailer:
     """Enforces strict path canonicalization and directory jail boundaries."""
 
@@ -30,7 +23,10 @@ class PathJailer:
         if not raw_path or "\x00" in raw_path:
             raise ValueError("Invalid path containing null bytes or empty string")
 
-        return _cached_canonicalize(raw_path)
+        # Resolve on every call: the filesystem can change between checks
+        # (a file replaced by a symlink), so a cached answer can be stale.
+        expanded = os.path.expanduser(os.path.expandvars(raw_path))
+        return os.path.realpath(expanded)
 
     @staticmethod
     def is_contained_in_root(target_path: str, root_path: str) -> bool:
