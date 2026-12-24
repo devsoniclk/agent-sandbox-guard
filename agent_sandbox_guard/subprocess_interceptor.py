@@ -85,12 +85,68 @@ def _is_arithmetic(line: str, start: int) -> bool:
     return False
 
 
+_ANSI_C_ESCAPES = {
+    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n",
+    "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?",
+}
+# \xHH, \uHHHH and \UHHHHHHHH: the most hex digits each takes.
+_ANSI_C_HEX_DIGITS = {"x": 2, "u": 4, "U": 8}
+
+
+def _ansi_c_string(line: str, start: int) -> Optional[Tuple[str, int]]:
+    """Decode the body of a $'...' word starting at line[start], as bash does.
+
+    Returns the decoded text and the index after the closing quote, or None
+    when the quote is never closed. Like bash, the text ends at a NUL.
+    """
+    out: List[str] = []
+    i = start
+    while i < len(line):
+        ch = line[i]
+        if ch == "'":
+            return "".join(out).split("\x00", 1)[0], i + 1
+        if ch != "\\" or i + 1 >= len(line):
+            out.append(ch)
+            i += 1
+            continue
+        esc = line[i + 1]
+        i += 2
+        if esc in _ANSI_C_ESCAPES:
+            out.append(_ANSI_C_ESCAPES[esc])
+        elif esc in "01234567":
+            digits = esc
+            while len(digits) < 3 and i < len(line) and line[i] in "01234567":
+                digits += line[i]
+                i += 1
+            out.append(chr(int(digits, 8) & 0xFF))
+        elif esc in _ANSI_C_HEX_DIGITS:
+            digits = ""
+            while (
+                len(digits) < _ANSI_C_HEX_DIGITS[esc]
+                and i < len(line)
+                and line[i] in "0123456789abcdefABCDEF"
+            ):
+                digits += line[i]
+                i += 1
+            if not digits:
+                out.append("\\" + esc)
+            else:
+                code = int(digits, 16)
+                out.append(chr(code) if code <= 0x10FFFF else "\ufffd")
+        elif esc == "c" and i < len(line):
+            out.append(chr(ord(line[i]) & 0x1F))
+            i += 1
+        else:
+            out.append("\\" + esc)
+    return None
+
+
 def _split_shell_line(line: str) -> List[str]:
     """Split a shell line into the pieces that run as separate commands.
 
     Splits on unquoted ``;``, ``&``, ``&&``, ``|``, ``||``, newlines,
     subshell and ``case`` parentheses, ``$(...)`` and backticks, honouring
-    quotes and backslash escapes. A substitution is returned as a command
+    quotes (``$'...'`` and ``$"..."`` too) and backslash escapes. A substitution is returned as a command
     of its own and replaced by a placeholder word in the enclosing command,
     so text after it (``x=$(true) sudo id``) stays part of that command.
     Arithmetic (``$((1+2))`` and ``(( i++ ))``) runs no command, so its
@@ -147,6 +203,16 @@ def _split_shell_line(line: str) -> List[str]:
             if nxt != "\n":
                 buf.append(line[i : i + 2])
             i += 2
+            continue
+        elif ch == "$" and nxt == "'" and quote is None and (ansi_c := _ansi_c_string(line, i + 2)):
+            # $'...' is a quoted word with escapes decoded: $'\x73udo' is
+            # sudo. Put it back as a plain quoted word for shlex to read.
+            text, i = ansi_c
+            buf.append(shlex.quote(text))
+            continue
+        elif ch == "$" and nxt == '"' and quote is None:
+            # $"..." is a double quoted word translated by the locale.
+            i += 1
             continue
         elif ch == "$" and nxt == "(" and _is_arithmetic(line, i + 1):
             open_substitution("$((")
