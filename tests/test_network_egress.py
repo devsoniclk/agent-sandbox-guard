@@ -42,3 +42,22 @@ def test_allowed_domains_whitelist():
     is_safe, violations = NetworkEgressEnforcer.validate_destination("https://evil.com/exfiltrate", policy)
     assert is_safe is False
     assert any(v.category == "DOMAIN_NOT_WHITELISTED" for v in violations)
+
+
+@pytest.mark.parametrize("url", ["http://api.github.com:99999/", "http://api.github.com:abc/"])
+def test_url_with_invalid_port_is_judged_by_its_host(url):
+    # The port is not part of the decision, so a bad one must not raise.
+    policy = SandboxPolicy(allow_network=True, allowed_domains=["api.github.com"])
+    is_safe, violations = NetworkEgressEnforcer.validate_destination(url, policy)
+    assert is_safe is True, violations
+
+    is_safe, violations = NetworkEgressEnforcer.validate_destination(url.replace("api.github.com", "evil.com"), policy)
+    assert is_safe is False
+    assert any(v.category == "DOMAIN_NOT_WHITELISTED" for v in violations)
+
+
+def test_unparseable_url_is_refused_not_raised():
+    policy = SandboxPolicy(allow_network=True)
+    is_safe, violations = NetworkEgressEnforcer.validate_destination("http://[::1/admin", policy)
+    assert is_safe is False
+    assert [v.category for v in violations] == ["MALFORMED_DESTINATION"]
