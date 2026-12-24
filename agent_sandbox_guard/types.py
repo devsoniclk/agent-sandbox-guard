@@ -117,10 +117,11 @@ class SandboxPolicy:
     forbidden_env_patterns: List[str] = field(
         default_factory=lambda: [
             r".*_KEY$",
-            r".*_SECRET$",
-            r".*_TOKEN$",
-            r".*_PASSWORD$",
-            r".*_PASSWD$",
+            r".*(?:API|ACCESS|SECRET|PRIVATE)KEY$",
+            r".*SECRET$",
+            r".*TOKEN$",
+            r".*PASSWORD$",
+            r".*PASSWD$",
             r"^AWS_.*",
             r"^GITHUB_.*",
             r"^OPENAI_.*",
